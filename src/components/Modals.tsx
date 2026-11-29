@@ -1393,9 +1393,13 @@ export function Modals() {
         rxn: 0,
         pay: f.pay || 'InstaPay',
       };
-      await addInquiry(q);
-      setDone(q);
-      setCart([]);
+      try {
+        await addInquiry(q);
+        setDone(q);
+        setCart([]);
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'تعذر إرسال الطلب، حاول مرة أخرى');
+      }
     };
 
     if (done) {

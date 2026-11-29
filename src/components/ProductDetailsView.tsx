@@ -236,6 +236,10 @@ export function ProductDetailsView({
       setReviewComment('');
       setReviewRating(5);
       toast('شكراً لك! تم إضافة تقييمك بنجاح ✓');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر إرسال التقييم، حاول مرة أخرى';
+      setReviewError(msg);
+      toast(msg);
     } finally {
       setReviewBusy(false);
     }

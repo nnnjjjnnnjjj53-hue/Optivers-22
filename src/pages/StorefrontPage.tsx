@@ -942,12 +942,16 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
       mine: true,
       rxn: Math.floor(Math.random() * 4),
     };
-    await addInquiry(q);
-    setModal({ t: 'sent', q });
-    setRxLocalPreview(null);
-    setImg(null);
-    setNotes('');
-    setStep(1);
+    try {
+      await addInquiry(q);
+      setModal({ t: 'sent', q });
+      setRxLocalPreview(null);
+      setImg(null);
+      setNotes('');
+      setStep(1);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'تعذر إرسال الطلب، حاول مرة أخرى');
+    }
   };
 
   const submitDirectOrder = async () => {
@@ -1001,6 +1005,8 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
       setNotes('');
       setModal({ t: 'sent', q });
       toast('تم إرسال طلبك والكشف الطبي للمحل ✓');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'تعذر إرسال الطلب، حاول مرة أخرى');
     } finally {
       setDirectSubmitting(false);
     }

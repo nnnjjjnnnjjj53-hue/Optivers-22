@@ -1450,25 +1450,29 @@ export function MerchantPage() {
       notes: notesText,
       orderDate: new Date().toISOString(),
     });
-    await addCrmCustomer({
-      shopId: activeShop.id,
-      customerName: crmName.trim(),
-      phone: crmPhone.trim(),
-      productName: prodText,
-      pd: crmPd.trim() || undefined,
-      pricePaid: !isNaN(parsedPrice) && parsedPrice > 0 ? parsedPrice : undefined,
-      orderDate: new Date().toISOString(),
-      notes: notesText,
-      reminderCategory: lensMeta.isContactLenses ? 'contact_lenses' : 'glasses',
-      contactLensMonths: lensMeta.isContactLenses ? (lensMeta.isAnnualContactLenses ? 12 : 3) : undefined,
-    });
-    setCrmName('');
-    setCrmPhone('');
-    setCrmProdName('');
-    setCrmPd('');
-    setCrmPrice('');
-    setCrmNotes('');
-    toast('تم تسجيل العميل وتفعيل قواعد التذكير الذكية ✓');
+    try {
+      await addCrmCustomer({
+        shopId: activeShop.id,
+        customerName: crmName.trim(),
+        phone: crmPhone.trim(),
+        productName: prodText,
+        pd: crmPd.trim() || undefined,
+        pricePaid: !isNaN(parsedPrice) && parsedPrice > 0 ? parsedPrice : undefined,
+        orderDate: new Date().toISOString(),
+        notes: notesText,
+        reminderCategory: lensMeta.isContactLenses ? 'contact_lenses' : 'glasses',
+        contactLensMonths: lensMeta.isContactLenses ? (lensMeta.isAnnualContactLenses ? 12 : 3) : undefined,
+      });
+      setCrmName('');
+      setCrmPhone('');
+      setCrmProdName('');
+      setCrmPd('');
+      setCrmPrice('');
+      setCrmNotes('');
+      toast('تم تسجيل العميل وتفعيل قواعد التذكير الذكية ✓');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'تعذر تسجيل بيانات العميل، حاول مرة أخرى');
+    }
   };
 
   const handleScanLedgerPhoto = async (file: File) => {
@@ -1533,6 +1537,8 @@ export function MerchantPage() {
       }
       setScannedLedgerRows([]);
       toast(`تم حفظ ${validRows.length} عميل وتفعيل التذكير التلقائي ✓`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'تعذر حفظ بيانات العملاء، حاول مرة أخرى');
     } finally {
       setSavingScannedRows(false);
     }
@@ -2891,8 +2897,12 @@ export function MerchantPage() {
                         time: 'الآن',
                         mine: false,
                       };
-                      await addInquiry(reorderInq);
-                      toast(`تم تسجيل إعادة طلب نفس المقاس للعميل ${prof.name} (${newRef}) ✓`);
+                      try {
+                        await addInquiry(reorderInq);
+                        toast(`تم تسجيل إعادة طلب نفس المقاس للعميل ${prof.name} (${newRef}) ✓`);
+                      } catch (err) {
+                        toast(err instanceof Error ? err.message : 'تعذر إعادة تسجيل الطلب، حاول مرة أخرى');
+                      }
                     };
 
                     return (

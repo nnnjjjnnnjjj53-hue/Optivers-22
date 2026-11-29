@@ -359,8 +359,13 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
   if (!error) return fallbackMessage;
   const msg = String(error?.message || '');
   const details = String(error?.details || '');
+  const hint = String(error?.hint || '');
   const code = String(error?.code || '');
+  const combinedUpper = `${msg} ${details} ${hint} ${code}`.toUpperCase();
 
+  if (combinedUpper.includes('RATE_LIMITED') || code === '429') {
+    return 'محاولات كتير في وقت قصير، حاول بعد دقيقة';
+  }
   if (
     code === '42501' ||
     msg.includes('permission denied') ||
@@ -4063,7 +4068,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       });
 
       if (supabase) {
-        await supabase.from('frame_reviews').insert({
+        const { error: revErr } = await supabase.from('frame_reviews').insert({
           id: review.id.length === 36 ? review.id : undefined,
           product_id: review.productId,
           shop_id: review.shopId,
@@ -4071,14 +4076,25 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           rating: review.rating,
           comment: review.comment,
         });
+        if (revErr) {
+          logSupabaseError('addProductReview', revErr);
+          setReviews((prev) => prev.filter((r) => r.id !== review.id));
+          if (matchedCrmId) {
+            setCrmCustomers((prev) =>
+              prev.map((c) => (c.id === matchedCrmId ? { ...c, rating: undefined, reviewComment: undefined } : c))
+            );
+          }
+          throw new Error(formatSupabaseError(revErr, 'تعذر إرسال التقييم، حاول مرة أخرى'));
+        }
         if (matchedCrmId) {
           try {
-            await supabase
+            const { error: crmUpdErr } = await supabase
               .from('crm_customers')
               .update({ rating: review.rating, review_comment: review.comment })
               .eq('id', matchedCrmId);
-          } catch {
-            // Optional columns fallback
+            if (crmUpdErr) logSupabaseError('addProductReview:crmUpdate', crmUpdErr);
+          } catch (err) {
+            logSupabaseError('addProductReview:crmUpdateCatch', err);
           }
           invalidateCache('crm:');
         }
@@ -4151,8 +4167,22 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       });
       if (res.error) {
         logSupabaseError('addCrmCustomer:ext', res.error);
+        const msgUpper = `${res.error.message || ''} ${res.error.details || ''} ${res.error.code || ''}`.toUpperCase();
+        const isOptionalColErr =
+          res.error.code === '42703' ||
+          res.error.code === 'PGRST204' ||
+          msgUpper.includes('COLUMN') ||
+          msgUpper.includes('SCHEMA CACHE');
+        if (!isOptionalColErr) {
+          setCrmCustomers((prev) => prev.filter((c) => c.id !== rec.id));
+          throw new Error(formatSupabaseError(res.error, 'تعذر تسجيل بيانات العميل، حاول مرة أخرى'));
+        }
         const fallbackRes = await supabase.from('crm_customers').insert(baseRow);
-        if (fallbackRes.error) logSupabaseError('addCrmCustomer:base', fallbackRes.error);
+        if (fallbackRes.error) {
+          logSupabaseError('addCrmCustomer:base', fallbackRes.error);
+          setCrmCustomers((prev) => prev.filter((c) => c.id !== rec.id));
+          throw new Error(formatSupabaseError(fallbackRes.error, 'تعذر تسجيل بيانات العميل، حاول مرة أخرى'));
+        }
       }
       invalidateCache('crm:');
       invalidateCache('admin-stats:');
@@ -4234,18 +4264,23 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
       // Automatically record customer in Merchant Optical CRM on every order/inquiry
       if (q.cust && q.phone) {
-        await addCrmCustomer({
-          shopId: q.shopId,
-          customerName: q.cust,
-          phone: q.phone,
-          productId: matchedProds[0]?.id,
-          productName: q.frameName,
-          lensSummary: `${q.lensName}${q.extrasTxt && q.extrasTxt !== 'بدون إضافات' ? ' · ' + q.extrasTxt : ''}`,
-          pd: q.pd || '',
-          pricePaid: q.final || q.price,
-          orderDate: new Date().toISOString(),
-          notes: q.notes || '',
-        });
+        try {
+          await addCrmCustomer({
+            shopId: q.shopId,
+            customerName: q.cust,
+            phone: q.phone,
+            productId: matchedProds[0]?.id,
+            productName: q.frameName,
+            lensSummary: `${q.lensName}${q.extrasTxt && q.extrasTxt !== 'بدون إضافات' ? ' · ' + q.extrasTxt : ''}`,
+            pd: q.pd || '',
+            pricePaid: q.final || q.price,
+            orderDate: new Date().toISOString(),
+            notes: q.notes || '',
+          });
+        } catch (crmErr) {
+          setInq((a) => a.filter((x) => x.id !== q.id));
+          throw crmErr;
+        }
       }
       if (supabase) {
         const { error: inqErr } = await supabase.from('inquiries').insert({
@@ -4272,7 +4307,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           stage: q.stage || 'review',
           payment_method: q.pay || null,
         });
-        if (inqErr) logSupabaseError('addInquiry', inqErr);
+        if (inqErr) {
+          logSupabaseError('addInquiry', inqErr);
+          setInq((a) => a.filter((x) => x.id !== q.id));
+          throw new Error(formatSupabaseError(inqErr, 'تعذر إرسال الطلب، حاول مرة أخرى'));
+        }
         invalidateCache('inquiries:');
         invalidateCache('products:');
         invalidateCache('admin-stats:');

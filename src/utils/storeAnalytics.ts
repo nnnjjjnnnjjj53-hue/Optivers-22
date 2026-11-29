@@ -235,7 +235,7 @@ export async function fetchShopLiveAnalytics(
 
   try {
     const { data: sessData } = await supabase.auth.getSession();
-    if (!sessData?.session?.user) {
+    if (!sessData?.session?.user || !sessData?.session?.access_token) {
       return summarizeDaysMap(local.days, products);
     }
 

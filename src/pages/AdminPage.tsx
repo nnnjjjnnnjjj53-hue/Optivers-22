@@ -280,7 +280,7 @@ export function AdminPage() {
   >([]);
 
   useEffect(() => {
-    if (!supabase || !session?.userId || !isAdminRole(session?.role)) return;
+    if (authLoading || !supabase || !session?.userId || !isAdminRole(session?.role)) return;
     supabase
       .from('shop_daily_analytics')
       .select('stat_date, visits_count, tryons_count, shares_count')
@@ -305,10 +305,10 @@ export function AdminPage() {
           logSupabaseError('AdminPage:shop_daily_analytics:catch', err);
         }
       );
-  }, [session?.userId, session?.role, sec]);
+  }, [authLoading, session?.userId, session?.role, sec]);
 
   useEffect(() => {
-    if (!supabase || !session?.userId || !isAdminRole(session?.role)) return;
+    if (authLoading || !supabase || !session?.userId || !isAdminRole(session?.role)) return;
     supabase.auth.mfa
       .listFactors()
       .then(({ data, error }) => {
@@ -322,10 +322,10 @@ export function AdminPage() {
       .catch((err) => {
         logSupabaseError('AdminPage:mfa.listFactors:catch', err);
       });
-  }, [session?.role, session?.userId]);
+  }, [authLoading, session?.role, session?.userId]);
 
   useEffect(() => {
-    if (!isAdminRole(session?.role)) return;
+    if (authLoading || !session?.userId || !isAdminRole(session?.role)) return;
     let cancelled = false;
     fetchAdminStatsSummary()
       .then((res) => {
@@ -335,10 +335,10 @@ export function AdminPage() {
     return () => {
       cancelled = true;
     };
-  }, [session?.role, shopsRetryNonce, fetchAdminStatsSummary]);
+  }, [authLoading, session?.userId, session?.role, shopsRetryNonce, fetchAdminStatsSummary]);
 
   useEffect(() => {
-    if (!isAdminRole(session?.role)) return;
+    if (authLoading || !session?.userId || !isAdminRole(session?.role)) return;
     let cancelled = false;
     const activeSearch = sec === 'shops' ? debouncedShopQ : '';
     const activeStatus = sec === 'shops' ? flt : 'all';
@@ -367,7 +367,7 @@ export function AdminPage() {
     return () => {
       cancelled = true;
     };
-  }, [session?.role, sec, debouncedShopQ, flt, shopsRetryNonce, fetchAdminShopsPage]);
+  }, [authLoading, session?.userId, session?.role, sec, debouncedShopQ, flt, shopsRetryNonce, fetchAdminShopsPage]);
 
   const loadMoreAdminShops = useCallback(async () => {
     if (shopsLoadingMore || !shopsHasMore) return;
@@ -401,7 +401,7 @@ export function AdminPage() {
   }, [shopsLoadingMore, shopsHasMore, shopsPage, sec, debouncedShopQ, flt, fetchAdminShopsPage]);
 
   useEffect(() => {
-    if (!isAdminRole(session?.role) || (sec !== 'pay' && sec !== 'over')) return;
+    if (authLoading || !session?.userId || !isAdminRole(session?.role) || (sec !== 'pay' && sec !== 'over')) return;
     let cancelled = false;
     setPayLoading(true);
     setPayError(null);
@@ -423,7 +423,7 @@ export function AdminPage() {
     return () => {
       cancelled = true;
     };
-  }, [session?.role, sec, payRetryNonce, fetchAdminPaymentsPage]);
+  }, [authLoading, session?.userId, session?.role, sec, payRetryNonce, fetchAdminPaymentsPage]);
 
   const loadMoreAdminPayments = useCallback(async () => {
     if (payLoadingMore || !payHasMore) return;
@@ -452,7 +452,7 @@ export function AdminPage() {
   }, [payLoadingMore, payHasMore, payPage, fetchAdminPaymentsPage]);
 
   useEffect(() => {
-    if (!isAdminRole(session?.role) || sec !== 'set') return;
+    if (authLoading || !session?.userId || !isAdminRole(session?.role) || sec !== 'set') return;
     let cancelled = false;
     setAuditLoading(true);
     setAuditError(null);
@@ -474,7 +474,7 @@ export function AdminPage() {
     return () => {
       cancelled = true;
     };
-  }, [session?.role, sec, auditRetryNonce, fetchAdminAuditLogsPage]);
+  }, [authLoading, session?.userId, session?.role, sec, auditRetryNonce, fetchAdminAuditLogsPage]);
 
   const loadMoreAdminAuditLogs = useCallback(async () => {
     if (auditLoadingMore || !auditHasMore) return;

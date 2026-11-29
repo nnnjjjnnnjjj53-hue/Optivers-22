@@ -178,6 +178,8 @@ export async function resolveRxImageUrl(val?: string | null): Promise<string> {
   if (!val || val === 'demo') return val || '';
   if (!val.startsWith('optiverse-rx://')) return val;
   if (!supabase) return '';
+  const sess = await ensureReadySupabaseSession();
+  if (!sess?.user) return '';
   const path = val.slice('optiverse-rx://'.length);
   if (!path) return '';
   const { data } = await supabase.storage.from('optiverse-rx').createSignedUrl(path, 3600);
@@ -353,6 +355,43 @@ export function logSupabaseError(context: string, error: any) {
     code: error?.code,
     full: error,
   });
+}
+
+async function ensureReadySupabaseSession() {
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !data?.session?.access_token || !data?.session?.user) {
+      return null;
+    }
+    const sess = data.session;
+    const expiresAtMs = typeof sess.expires_at === 'number' ? sess.expires_at * 1000 : 0;
+    if (expiresAtMs && expiresAtMs - Date.now() < 30_000) {
+      const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+      if (refreshErr || !refreshed?.session?.access_token || !refreshed?.session?.user) {
+        return null;
+      }
+      return refreshed.session;
+    }
+    return sess;
+  } catch {
+    return null;
+  }
+}
+
+function isAuthOrRlsError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  const status = Number((error as { status?: number })?.status || 0);
+  return (
+    status === 401 ||
+    status === 403 ||
+    code === '42501' ||
+    msg.includes('permission denied') ||
+    msg.includes('row-level security') ||
+    msg.includes('jwt')
+  );
 }
 
 export function formatSupabaseError(error: any, fallbackMessage: string): string {
@@ -1683,7 +1722,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       invFilter?: 'all' | 'in_stock' | 'low' | 'out' | 'hidden';
     }): Promise<PaginatedResult<Product>> => {
       const cleanSearch = search.trim();
-      if (!supabase || !sessionRef.current?.userId) {
+      const liveSess = supabase ? await ensureReadySupabaseSession() : null;
+      if (!supabase || !sessionRef.current?.userId || !liveSess?.user) {
         const filtered = productsRef.current
           .filter((p) => p.shopId === shopId && !p.isDeleted)
           .filter((p) => {
@@ -1760,7 +1800,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       search?: string;
     }): Promise<PaginatedResult<Inquiry>> => {
       const cleanSearch = search.trim();
-      if (!supabase || !sessionRef.current?.userId) {
+      const liveSess = supabase ? await ensureReadySupabaseSession() : null;
+      if (!supabase || !sessionRef.current?.userId || !liveSess?.user) {
         const filtered = inqRef.current
           .filter((x) => x.shopId === shopId)
           .filter((x) => {
@@ -1822,7 +1863,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       search?: string;
     }): Promise<PaginatedResult<CrmCustomer>> => {
       const cleanSearch = search.trim();
-      if (!supabase || !sessionRef.current?.userId) {
+      const liveSess = supabase ? await ensureReadySupabaseSession() : null;
+      if (!supabase || !sessionRef.current?.userId || !liveSess?.user) {
         const filtered = crmRef.current
           .filter((c) => c.shopId === shopId)
           .filter((c) => {
@@ -1887,7 +1929,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       statusFilter?: string;
     }): Promise<PaginatedResult<Shop>> => {
       const cleanSearch = search.trim();
-      if (!supabase || !isAdminRole(sessionRef.current?.role)) {
+      const liveSess = supabase ? await ensureReadySupabaseSession() : null;
+      if (!supabase || !isAdminRole(sessionRef.current?.role) || !liveSess?.user) {
         const filtered = shopsRef.current.filter((s) => {
           if (statusFilter !== 'all') {
             if (statusFilter === 'pending' && s.status !== 'pending') return false;
@@ -1962,7 +2005,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
   const fetchAdminPaymentsPage = useCallback(
     async ({ page, pageSize = 25 }: { page: number; pageSize?: number }): Promise<PaginatedResult<PaymentRecord>> => {
-      if (!supabase || !isAdminRole(sessionRef.current?.role)) {
+      const liveSess = supabase ? await ensureReadySupabaseSession() : null;
+      if (!supabase || !isAdminRole(sessionRef.current?.role) || !liveSess?.user) {
         const from = page * pageSize;
         const rows = paymentsRef.current.slice(from, from + pageSize);
         return {
@@ -1997,7 +2041,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
   const fetchAdminAuditLogsPage = useCallback(
     async ({ page, pageSize = 25 }: { page: number; pageSize?: number }): Promise<PaginatedResult<AuditLog>> => {
-      if (!supabase || !isAdminRole(sessionRef.current?.role)) {
+      const liveSess = supabase ? await ensureReadySupabaseSession() : null;
+      if (!supabase || !isAdminRole(sessionRef.current?.role) || !liveSess?.user) {
         const from = page * pageSize;
         const rows = auditRef.current.slice(from, from + pageSize);
         return {
@@ -2031,7 +2076,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
   );
 
   const fetchAdminStatsSummary = useCallback(async (): Promise<AdminStatsSummary> => {
-    if (!supabase || !isAdminRole(sessionRef.current?.role)) {
+    const liveSess = supabase ? await ensureReadySupabaseSession() : null;
+    if (!supabase || !isAdminRole(sessionRef.current?.role) || !liveSess?.user) {
       const s = shopsRef.current;
       return {
         totalShops: s.length,
@@ -2102,10 +2148,13 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
   const loadShopAdminContext = useCallback(
     async (shopId: string) => {
       if (!supabase || !shopId || !sessionRef.current?.userId) return;
+      const liveSess = await ensureReadySupabaseSession();
+      if (!liveSess?.user) return;
       const [shopRes, prodsRes, inqRes, crmRes] = await Promise.all([
         cachedQuery(`shops:detail:${shopId}`, async () => {
           const r = await supabase!.from('shops').select(SHOP_DETAIL_COLS).eq('id', shopId).maybeSingle();
           if (r.error) logSupabaseError('loadShopAdminContext:shops', r.error);
+          if (r.error && isAuthOrRlsError(r.error)) return r;
           return r.error ? supabase!.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', shopId).maybeSingle() : r;
         }),
         fetchMerchantProductsPage({ shopId, page: 0, pageSize: 24 }),
@@ -2228,6 +2277,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
         // 4. Admin Dashboard: settings + plans + page 0 shops + payments + audit_logs + cached demo store
         if (isAdminRole(activeRole) && !isMerchantPath && sessionRef.current?.userId) {
+          const liveSess = await ensureReadySupabaseSession();
+          if (!liveSess?.user) {
+            await fetchSettingsAndPlans(force);
+            return;
+          }
           if (force) {
             invalidateCache('shops:admin:');
             invalidateCache('payments:admin:');
@@ -2269,6 +2323,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           sessionRef.current?.userId &&
           (activeRole === 'merchant' || (isAdminRole(activeRole) && isMerchantPath))
         ) {
+          const liveSess = await ensureReadySupabaseSession();
+          if (!liveSess?.user) {
+            await fetchSettingsAndPlans(force);
+            return;
+          }
           if (force) {
             invalidateCache(`shops:detail:${activeShopId}`);
             invalidateCache(`products:merchant:${activeShopId}`);
@@ -2279,6 +2338,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             cachedQuery(`shops:detail:${activeShopId}`, async () => {
               const r = await supabase!.from('shops').select(SHOP_DETAIL_COLS).eq('id', activeShopId).maybeSingle();
               if (r.error) logSupabaseError('hydrate:merchantShop', r.error);
+              if (r.error && isAuthOrRlsError(r.error)) return r;
               return r.error
                 ? supabase!.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', activeShopId).maybeSingle()
                 : r;
@@ -2331,113 +2391,144 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  const resolveInflightRef = useRef<{ userId: string; promise: Promise<{ role: 'super_admin' | 'admin' | 'merchant'; needsMfa: boolean } | null> } | null>(null);
+
   const resolveSupabaseUser = useCallback(
     async (user: { id: string; email?: string | null; user_metadata?: any }, shouldRedirect: boolean) => {
       if (!supabase) return null;
-      const email = (user.email || '').trim().toLowerCase();
-      const adminEmail = getAdminOwnerEmail();
-
-      let roleRow: { role: 'super_admin' | 'admin' | 'merchant'; shop_id?: string | null } | null = null;
-
-      const { data: byId, error: byIdErr } = await supabase
-        .from('user_roles')
-        .select('role, shop_id')
-        .eq('user_id', user.id)
-        .maybeSingle();
-
-      if (byIdErr) {
-        logSupabaseError('resolveSupabaseUser:user_roles_by_id', byIdErr);
+      if (resolveInflightRef.current?.userId === user.id) {
+        return resolveInflightRef.current.promise;
       }
 
-      if (byId) {
-        roleRow = byId;
-      } else if (!byIdErr && email) {
-        const { data: byEmail, error: byEmailErr } = await supabase
+      const promise = (async () => {
+        const readySess = await ensureReadySupabaseSession();
+        if (!readySess?.user || readySess.user.id !== user.id) {
+          return null;
+        }
+
+        const email = (user.email || '').trim().toLowerCase();
+        const adminEmail = getAdminOwnerEmail();
+
+        let roleRow: { role: 'super_admin' | 'admin' | 'merchant'; shop_id?: string | null } | null = null;
+
+        const { data: byId, error: byIdErr } = await supabase!
           .from('user_roles')
           .select('role, shop_id')
-          .eq('email', email)
+          .eq('user_id', user.id)
           .maybeSingle();
-        if (byEmailErr) {
-          logSupabaseError('resolveSupabaseUser:user_roles_by_email', byEmailErr);
-        } else if (byEmail) {
-          roleRow = byEmail;
+
+        if (byIdErr) {
+          logSupabaseError('resolveSupabaseUser:user_roles_by_id', byIdErr);
         }
-      }
 
-      const isAdmin =
-        roleRow?.role === 'super_admin' ||
-        roleRow?.role === 'admin' ||
-        (adminEmail && email === adminEmail);
+        if (byId) {
+          roleRow = byId;
+        } else if (!byIdErr && email) {
+          const { data: byEmail, error: byEmailErr } = await supabase!
+            .from('user_roles')
+            .select('role, shop_id')
+            .eq('email', email)
+            .maybeSingle();
+          if (byEmailErr) {
+            logSupabaseError('resolveSupabaseUser:user_roles_by_email', byEmailErr);
+          } else if (byEmail) {
+            roleRow = byEmail;
+          }
+        }
 
-      if (isAdmin) {
-        const { data: factors } = await supabase.auth.mfa.listFactors();
-        const verifiedTotp = factors?.totp?.find((f) => f.status === 'verified');
-        const nextSess: AuthSession = {
+        const isAdmin =
+          roleRow?.role === 'super_admin' ||
+          roleRow?.role === 'admin' ||
+          (adminEmail && email === adminEmail);
+
+        if (isAdmin) {
+          const { data: factors } = await supabase!.auth.mfa.listFactors();
+          const verifiedTotp = factors?.totp?.find((f) => f.status === 'verified');
+          const nextSess: AuthSession = {
+            userId: user.id,
+            email: user.email || adminEmail,
+            role: 'super_admin',
+            mfaVerified: !verifiedTotp,
+          };
+          sessionRef.current = nextSess;
+          setSession(nextSess);
+          const curPath = typeof window !== 'undefined' ? window.location.pathname : '';
+          const isIntentionalPreviewOrNav = curPath.startsWith('/s/') || curPath.startsWith('/shop/');
+          if (shouldRedirect && !isIntentionalPreviewOrNav && !curPath.startsWith('/admin')) {
+            navigate('/admin');
+          } else {
+            await hydrateFromSupabase({ role: 'super_admin' });
+          }
+          return { role: 'super_admin' as const, needsMfa: Boolean(verifiedTotp) };
+        }
+
+        // Regular merchant account — query ONLY own shop (skip if user_roles failed due to auth/RLS)
+        let shopId = roleRow?.shop_id || undefined;
+        let ownShopRow: any = null;
+        if (!isAuthOrRlsError(byIdErr)) {
+          if (shopId) {
+            const r = await supabase!.from('shops').select(SHOP_DETAIL_COLS).eq('id', shopId).maybeSingle();
+            if (r.error && !isAuthOrRlsError(r.error)) {
+              ownShopRow = (await supabase!.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', shopId).maybeSingle()).data || null;
+            } else {
+              ownShopRow = r.data || null;
+            }
+          }
+          if (!ownShopRow) {
+            const r = await supabase!.from('shops').select(SHOP_DETAIL_COLS).eq('owner_id', user.id).maybeSingle();
+            const existingShop =
+              r.error && !isAuthOrRlsError(r.error)
+                ? (await supabase!.from('shops').select(SHOP_LIST_CORE_COLS).eq('owner_id', user.id).maybeSingle()).data
+                : r.data;
+            if (existingShop) {
+              ownShopRow = existingShop;
+              shopId = existingShop.id;
+            }
+          }
+        }
+
+        if (ownShopRow) {
+          const mappedOwn = mapDbShopRow(ownShopRow);
+          setShops((prev) => [mappedOwn, ...prev.filter((s) => s.id !== mappedOwn.id)]);
+          if (mappedOwn.slug) setActiveShopSlug(mappedOwn.slug);
+        }
+
+        const nextMerchantSess: AuthSession = {
           userId: user.id,
-          email: user.email || adminEmail,
-          role: 'super_admin',
-          mfaVerified: !verifiedTotp,
+          email: user.email || '',
+          role: 'merchant',
+          shopId,
         };
-        sessionRef.current = nextSess;
-        setSession(nextSess);
-        const curPath = typeof window !== 'undefined' ? window.location.pathname : '';
-        const isIntentionalPreviewOrNav = curPath.startsWith('/s/') || curPath.startsWith('/shop/');
-        if (shouldRedirect && !isIntentionalPreviewOrNav && !curPath.startsWith('/admin')) {
-          navigate('/admin');
-        } else {
-          await hydrateFromSupabase({ role: 'super_admin' });
+        sessionRef.current = nextMerchantSess;
+        setSession(nextMerchantSess);
+        await hydrateFromSupabase({ role: 'merchant', shopId });
+        if (ownShopRow) {
+          const mappedOwn = mapDbShopRow(ownShopRow);
+          setShops((prev) => (prev.some((s) => s.id === mappedOwn.id) ? prev : [mappedOwn, ...prev]));
         }
-        return { role: 'super_admin' as const, needsMfa: Boolean(verifiedTotp) };
-      }
+        if (shouldRedirect && !window.location.pathname.startsWith('/merchant')) {
+          navigate('/merchant');
+        }
+        return { role: 'merchant' as const, needsMfa: false };
+      })();
 
-      // Regular merchant account — query ONLY own shop
-      let shopId = roleRow?.shop_id || undefined;
-      let ownShopRow: any = null;
-      if (shopId) {
-        const r = await supabase.from('shops').select(SHOP_DETAIL_COLS).eq('id', shopId).maybeSingle();
-        ownShopRow = (r.error ? (await supabase.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', shopId).maybeSingle()).data : r.data) || null;
-      }
-      if (!ownShopRow) {
-        const r = await supabase.from('shops').select(SHOP_DETAIL_COLS).eq('owner_id', user.id).maybeSingle();
-        const existingShop = r.error ? (await supabase.from('shops').select(SHOP_LIST_CORE_COLS).eq('owner_id', user.id).maybeSingle()).data : r.data;
-        if (existingShop) {
-          ownShopRow = existingShop;
-          shopId = existingShop.id;
+      resolveInflightRef.current = { userId: user.id, promise };
+      try {
+        return await promise;
+      } finally {
+        if (resolveInflightRef.current?.userId === user.id) {
+          resolveInflightRef.current = null;
         }
       }
-
-      if (ownShopRow) {
-        const mappedOwn = mapDbShopRow(ownShopRow);
-        setShops((prev) => [mappedOwn, ...prev.filter((s) => s.id !== mappedOwn.id)]);
-        if (mappedOwn.slug) setActiveShopSlug(mappedOwn.slug);
-      }
-
-      const nextMerchantSess: AuthSession = {
-        userId: user.id,
-        email: user.email || '',
-        role: 'merchant',
-        shopId,
-      };
-      sessionRef.current = nextMerchantSess;
-      setSession(nextMerchantSess);
-      await hydrateFromSupabase({ role: 'merchant', shopId });
-      if (ownShopRow) {
-        const mappedOwn = mapDbShopRow(ownShopRow);
-        setShops((prev) => (prev.some((s) => s.id === mappedOwn.id) ? prev : [mappedOwn, ...prev]));
-      }
-      if (shouldRedirect && !window.location.pathname.startsWith('/merchant')) {
-        navigate('/merchant');
-      }
-      return { role: 'merchant' as const, needsMfa: false };
     },
     [hydrateFromSupabase, navigate]
   );
 
   const refreshUserSessionAndShop = useCallback(async (): Promise<Shop | null> => {
     if (!supabase) return null;
-    const { data: authRes } = await supabase.auth.getUser();
-    if (!authRes.user) return null;
-    const user = authRes.user;
+    const readySess = await ensureReadySupabaseSession();
+    if (!readySess?.user) return null;
+    const user = readySess.user;
     const email = (user.email || '').trim().toLowerCase();
     const adminEmail = getAdminOwnerEmail();
 
@@ -2467,16 +2558,24 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
     let shopId = roleRow?.shop_id || undefined;
     let shopRow: any = null;
-    if (shopId) {
-      const r = await supabase.from('shops').select(SHOP_DETAIL_COLS).eq('id', shopId).maybeSingle();
-      shopRow = (r.error ? (await supabase.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', shopId).maybeSingle()).data : r.data) || null;
-    }
-    if (!shopRow) {
-      const r = await supabase.from('shops').select(SHOP_DETAIL_COLS).eq('owner_id', user.id).maybeSingle();
-      const existingShop = r.error ? (await supabase.from('shops').select(SHOP_LIST_CORE_COLS).eq('owner_id', user.id).maybeSingle()).data : r.data;
-      if (existingShop) {
-        shopRow = existingShop;
-        shopId = existingShop.id;
+    if (!isAuthOrRlsError(roleErr)) {
+      if (shopId) {
+        const r = await supabase.from('shops').select(SHOP_DETAIL_COLS).eq('id', shopId).maybeSingle();
+        shopRow =
+          (r.error && !isAuthOrRlsError(r.error)
+            ? (await supabase.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', shopId).maybeSingle()).data
+            : r.data) || null;
+      }
+      if (!shopRow) {
+        const r = await supabase.from('shops').select(SHOP_DETAIL_COLS).eq('owner_id', user.id).maybeSingle();
+        const existingShop =
+          r.error && !isAuthOrRlsError(r.error)
+            ? (await supabase.from('shops').select(SHOP_LIST_CORE_COLS).eq('owner_id', user.id).maybeSingle()).data
+            : r.data;
+        if (existingShop) {
+          shopRow = existingShop;
+          shopId = existingShop.id;
+        }
       }
     }
 
@@ -2502,7 +2601,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     return mapped;
   }, [hydrateFromSupabase]);
 
-  // Auth initialization (no global realtime here)
+  // Auth initialization (wait for ready session before any protected query)
   useEffect(() => {
     if (!supabase) {
       setAuthLoading(false);
@@ -2510,32 +2609,37 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     }
 
     let mounted = true;
+    let initialSyncCompleted = false;
+
     const syncAuth = async () => {
       try {
-        const {
-          data: { session: sbSess },
-        } = await supabase!.auth.getSession();
-        if (sbSess?.user && mounted) {
+        const readySess = await ensureReadySupabaseSession();
+        if (readySess?.user && mounted) {
           const curPath = window.location.pathname;
           const onAuthLanding = curPath === '/merchant' || curPath === '/admin';
-          await resolveSupabaseUser(sbSess.user, onAuthLanding);
+          await resolveSupabaseUser(readySess.user, onAuthLanding);
         } else if (mounted) {
           await hydrateFromSupabase();
         }
       } finally {
+        initialSyncCompleted = true;
         if (mounted) setAuthLoading(false);
       }
     };
 
-    syncAuth();
+    void syncAuth();
 
     const { data: authSub } = supabase.auth.onAuthStateChange(async (event, sbSess) => {
       if (!mounted) return;
-      if (event === 'SIGNED_IN' && sbSess?.user) {
+      if (event === 'INITIAL_SESSION') return;
+      if (event === 'SIGNED_IN' && sbSess?.user && sbSess?.access_token) {
+        if (!initialSyncCompleted) return;
         await resolveSupabaseUser(sbSess.user, true);
       } else if (event === 'SIGNED_OUT') {
         sessionRef.current = null;
         setSession(null);
+        setAdminPreviewShopId(null);
+        setDemoShop(null);
         clearAllQueryCache();
       }
     });
@@ -2607,22 +2711,29 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
   const logAudit = useCallback(
     async (action: string, details: string, shopId?: string) => {
+      const actorRole: 'admin' | 'merchant' = isAdminRole(session?.role) ? 'admin' : 'merchant';
+      const safeAction = String(action || '').trim() || 'نشاط في المنصة';
+      const safeDetails = String(details || '').trim() || safeAction;
       const entry: AuditLog = {
         id: 'aud-' + Date.now(),
-        actorRole: session?.role || 'merchant',
+        actorRole,
         shopId,
-        action,
-        details,
+        action: safeAction,
+        details: safeDetails,
         createdAt: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
       };
       setAuditLogs((a) => [entry, ...a].slice(0, 100));
       if (supabase && session?.userId) {
-        await supabase.from('audit_logs').insert({
-          actor_id: session.userId,
+        const liveSess = await ensureReadySupabaseSession();
+        if (!liveSess?.user) return;
+        const { error: auditErr } = await supabase.from('audit_logs').insert({
+          actor_id: liveSess.user.id,
+          actor_role: actorRole,
           shop_id: shopId || session.shopId || null,
-          action,
-          details,
+          action: safeAction,
+          details: safeDetails,
         });
+        if (auditErr) logSupabaseError('logAudit', auditErr);
         invalidateCache('audit:');
       }
     },
@@ -4387,6 +4498,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       return demo;
     }
     if (!sessionRef.current?.userId || !isAdminRole(sessionRef.current?.role)) {
+      return null;
+    }
+    const liveSess = await ensureReadySupabaseSession();
+    if (!liveSess?.user) {
       return null;
     }
     try {

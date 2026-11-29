@@ -537,7 +537,7 @@ async function findSharedCacheMatch(params: {
   isAuthenticated?: boolean;
 }): Promise<{ exact: SharedCacheEntry | null; solidTemplate: SharedCacheEntry | null }> {
   // Only authenticated users can read from shared_eyewear_cache; anonymous visitors ignore without error
-  if (params.isAuthenticated === false) {
+  if (!params.isAuthenticated) {
     return { exact: null, solidTemplate: null };
   }
   const keys = buildSharedCacheKeys(params);
@@ -675,7 +675,7 @@ async function findSharedCacheMatch(params: {
   return { exact: null, solidTemplate: null };
 }
 
-async function saveSharedCacheEntry(entry: SharedCacheEntry): Promise<void> {
+async function saveSharedCacheEntry(entry: SharedCacheEntry & { isAuthenticated?: boolean }): Promise<void> {
   const keys = buildSharedCacheKeys({
     modelCode: entry.modelCode,
     frameColor: entry.frameColor,
@@ -688,7 +688,7 @@ async function saveSharedCacheEntry(entry: SharedCacheEntry): Promise<void> {
   if (keys.phashKey) memorySharedCache.set(keys.phashKey, entry);
 
   const supabaseAdmin = getSupabaseAdminClient();
-  if (supabaseAdmin && (keys.primaryKey || keys.phashKey)) {
+  if (entry.isAuthenticated && supabaseAdmin && (keys.primaryKey || keys.phashKey)) {
     const cacheKey = keys.primaryKey || keys.phashKey;
     await supabaseAdmin.from('shared_eyewear_cache').upsert(
       {
@@ -1152,7 +1152,7 @@ export function createEyewearServerApp() {
   // 3. Shared Catalog Cache Save (called by merchant browser after uploading WebP assets)
   app.post('/api/eyewear/cache-save', async (req: Request, res: Response) => {
     try {
-      await authenticateRequest(req, { requireCredits: false, allowPreviewWithoutAuth: true });
+      const ctx = await authenticateRequest(req, { requireCredits: false, allowPreviewWithoutAuth: true });
       const body = (req.body || {}) as CacheSaveBody;
       const keepLensBranding = Boolean(body.keepLensBranding);
       const isPatterned = Boolean(body.isPatterned);
@@ -1167,6 +1167,7 @@ export function createEyewearServerApp() {
 
       const keys = buildSharedCacheKeys({ modelCode, frameColor, phash, keepLensBranding, isPatterned });
       await saveSharedCacheEntry({
+        isAuthenticated: Boolean(ctx.supabaseMode && ctx.userId),
         cacheKey: keys.primaryKey || keys.phashKey,
         modelCode: modelCode || null,
         frameColor: frameColor || null,
@@ -1210,7 +1211,7 @@ export function createEyewearServerApp() {
         phash: body.phash,
         keepLensBranding,
         isPatterned,
-        isAuthenticated: Boolean(ctx.userId),
+        isAuthenticated: Boolean(ctx.supabaseMode && ctx.userId),
       });
 
       if (cacheMatch.exact && (cacheMatch.exact.frontCatalogPath || cacheMatch.exact.imagePath)) {
@@ -1374,7 +1375,7 @@ export function createEyewearServerApp() {
                 phash: current.phash,
                 keepLensBranding,
                 isPatterned: Boolean(current.isPatterned),
-                isAuthenticated: Boolean(ctx.userId),
+                isAuthenticated: Boolean(ctx.supabaseMode && ctx.userId),
               });
 
               if (cacheMatch.exact && (cacheMatch.exact.frontCatalogPath || cacheMatch.exact.imagePath)) {

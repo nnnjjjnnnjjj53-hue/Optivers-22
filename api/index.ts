@@ -307,8 +307,17 @@ export async function authenticateRequest(
       .eq('user_id', user.id)
       .maybeSingle();
 
+    const emailConfirmed = Boolean(user.email_confirmed_at);
+    const identities = Array.isArray((user as any).identities) ? (user as any).identities : [];
+    const isGoogleProvider =
+      identities.some((id: any) => id.provider === 'google') ||
+      user.app_metadata?.provider === 'google';
+    const isEmailMatchedAdmin = Boolean(
+      isAdminEmailEnv && email === isAdminEmailEnv && (emailConfirmed || isGoogleProvider)
+    );
+
     const isSuperAdmin =
-      Boolean(isAdminEmailEnv && email === isAdminEmailEnv) ||
+      isEmailMatchedAdmin ||
       roleRow?.role === 'super_admin' ||
       roleRow?.role === 'admin';
 
@@ -1603,12 +1612,42 @@ export function createEyewearServerApp() {
   app.post('/api/eyewear/visual-match', async (req: Request, res: Response) => {
     try {
       const ipKey = getClientIpKey(req);
-      const rl = checkVisualMatchRateLimit(ipKey);
-      if (!rl.allowed) {
-        res.setHeader('Retry-After', String(rl.retryAfterSec));
+      const supabaseAdmin = getSupabaseAdminClient();
+      let allowed = true;
+      let retryAfterSec = 3600;
+
+      if (supabaseAdmin) {
+        try {
+          const { data, error } = await supabaseAdmin.rpc('api_rate_limit', {
+            p_key: `vm:${ipKey}`,
+            p_limit: 10,
+            p_window_s: 3600,
+          });
+          if (error) {
+            console.error('[visual-match] api_rate_limit rpc error fallback:', error);
+            const rl = checkVisualMatchRateLimit(ipKey);
+            allowed = rl.allowed;
+            retryAfterSec = rl.retryAfterSec;
+          } else {
+            allowed = Boolean(data);
+          }
+        } catch (err) {
+          console.error('[visual-match] api_rate_limit rpc exception fallback:', err);
+          const rl = checkVisualMatchRateLimit(ipKey);
+          allowed = rl.allowed;
+          retryAfterSec = rl.retryAfterSec;
+        }
+      } else {
+        const rl = checkVisualMatchRateLimit(ipKey);
+        allowed = rl.allowed;
+        retryAfterSec = rl.retryAfterSec;
+      }
+
+      if (!allowed) {
+        res.setHeader('Retry-After', String(retryAfterSec));
         res.status(429).json({
           error: 'وصلت للحد الأقصى للبحث بالصورة (10 عمليات في الساعة). يرجى المحاولة بعد قليل.',
-          retryAfterSec: rl.retryAfterSec,
+          retryAfterSec,
         });
         return;
       }
@@ -1695,7 +1734,7 @@ export function createEyewearServerApp() {
         res.json({
           ok: true,
           is_eyewear: false,
-          remaining: rl.remaining,
+          remaining: 9,
           message: 'لم نتمكن من تمييز نظارة واضحة في هذه الصورة. من فضلك ارفع صورة نظارة أوضح وبإضاءة جيدة.',
         });
         return;
@@ -1721,7 +1760,7 @@ export function createEyewearServerApp() {
       res.json({
         ok: true,
         is_eyewear: true,
-        remaining: rl.remaining,
+        remaining: 9,
         analysis: {
           is_eyewear: true,
           frame_shape: frameShape,

@@ -19,6 +19,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { idbLoadSnapshot, idbSaveSnapshot } from '../utils/indexedDbStore';
 import { cachedQuery, clearAllQueryCache, invalidateCache, isAbortError } from '../utils/queryCache';
 import { optimizeImageForUpload } from '../utils/imageUploadOptimizer';
+import { PASSWORD_STRENGTH_ERROR_AR, checkPasswordStrength } from '../utils/passwordStrength';
 import {
   AuditLog,
   AuthSession,
@@ -437,6 +438,16 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
   }
   if (msg.includes('Invalid login credentials')) {
     return 'البريد الإلكتروني أو كلمة المرور غير صحيحة';
+  }
+  if (
+    code === 'weak_password' ||
+    msg.includes('Password should be at least') ||
+    msg.includes('weak_password')
+  ) {
+    return PASSWORD_STRENGTH_ERROR_AR;
+  }
+  if (msg.includes('User already registered') || msg.includes('already registered')) {
+    return 'هذا البريد الإلكتروني مسجل بالفعل — يمكنك تسجيل الدخول مباشرة';
   }
   return error?.message || fallbackMessage;
 }
@@ -1788,7 +1799,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             .in('status', ['active', 'trial', 'soon'])
             .eq('is_demo_admin_store', false);
           if (gov && gov !== 'الكل') {
-            q = q.or(`governorate.eq.${gov},city.eq.${gov}`);
+            const safeGov = gov.replace(/[,()]/g, ' ').trim();
+            if (safeGov) {
+              q = q.or(`governorate.eq.${safeGov},city.eq.${safeGov}`);
+            }
           }
           if (cleanSearch) {
             const safeQ = cleanSearch.replace(/[,()]/g, ' ').trim();
@@ -2957,6 +2971,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       wa: string;
       city: string;
     }) => {
+      const pwCheck = checkPasswordStrength(password);
+      if (!pwCheck.valid) {
+        return { ok: false, error: pwCheck.errorMessage || PASSWORD_STRENGTH_ERROR_AR };
+      }
+
       const finalSlug = makeSlug(shopName);
       const trialEndsAt = new Date(Date.now() + 14 * 86400000).toISOString();
       const cleanOwner = ownerName?.trim() || email.split('@')[0] || 'تاجر جديد';
@@ -3268,15 +3287,20 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
   const addTopUpCredits = useCallback(
     async (shopId: string, packFrames = platformSettings.topupPackFrames, packPrice = platformSettings.topupPackPrice) => {
       const target = shops.find((s) => s.id === shopId) || activeShop;
+      const adminWa = (import.meta.env.VITE_ADMIN_WA || '').replace(/\D/g, '');
+      if (!adminWa) {
+        toast('رقم الدعم غير مضبوط');
+        return;
+      }
       const text = encodeURIComponent(
         `مرحباً إدارة OptiVerse، أرغب في شحن باقة إضافية (+${packFrames} نظارة بـ ${packPrice} ج.م) لمتجر "${target?.name || ''}" (${target?.slug || ''}).`
       );
-      const waUrl = `https://wa.me/201000000000?text=${text}`;
+      const waUrl = `https://wa.me/${adminWa}?text=${text}`;
       if (typeof window !== 'undefined') {
         window.location.href = waUrl;
       }
     },
-    [activeShop, platformSettings.topupPackFrames, platformSettings.topupPackPrice, shops]
+    [activeShop, platformSettings.topupPackFrames, platformSettings.topupPackPrice, shops, toast]
   );
 
   const adminTopUpShopAiCredits = useCallback(

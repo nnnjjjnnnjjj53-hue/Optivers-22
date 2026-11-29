@@ -2963,16 +2963,23 @@ export function BulkFrameUploader({
                 </span>
               </button>
 
-              <a
-                className="btn btn-g w-full !py-2.5"
-                href={`https://wa.me/201000000000?text=${encodeURIComponent(
-                  `مرحباً إدارة OptiVerse، أرغب في ترقية باقة متجر "${activeShop.name}" (${activeShop.slug}).`
-                )}`}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                className="btn btn-g w-full !py-2.5 cursor-pointer flex items-center justify-center gap-1.5"
+                onClick={() => {
+                  const adminWa = (import.meta.env.VITE_ADMIN_WA || '').replace(/\D/g, '');
+                  if (!adminWa) {
+                    toast('رقم الدعم غير مضبوط');
+                    return;
+                  }
+                  const url = `https://wa.me/${adminWa}?text=${encodeURIComponent(
+                    `مرحباً إدارة OptiVerse، أرغب في ترقية باقة متجر "${activeShop.name}" (${activeShop.slug}).`
+                  )}`;
+                  window.open(url, '_blank');
+                }}
               >
-                <I n="crown" s={15} c="text-[#D97706]" /> ترقية الباقة عبر واتساب الإدارة
-              </a>
+                <I n="crown" s={15} c="text-[#D97706]" /> <span>ترقية الباقة عبر واتساب الإدارة</span>
+              </button>
             </div>
           </div>
         </Modal>

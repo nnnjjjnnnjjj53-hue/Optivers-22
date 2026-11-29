@@ -25,6 +25,7 @@ import { MerchantLensMatrixManager } from '../components/MerchantLensMatrixManag
 import { PWAInstallButton } from '../components/PWAInstallPrompt';
 import { useDebouncedValue } from '../utils/queryCache';
 import { resolveAngled45Url, resolveStoreFrontUrl } from '../utils/bulkFrameProcessor';
+import { PASSWORD_STRENGTH_ERROR_AR, checkPasswordStrength } from '../utils/passwordStrength';
 
 const BulkFrameUploader = lazy(() =>
   import('../components/BulkFrameUploader').then((m) => ({ default: m.BulkFrameUploader }))
@@ -635,6 +636,11 @@ export function MerchantPage() {
         setAuthErr('يرجى إدخال رقم موبايل/واتساب صحيح من 10 إلى 15 رقماً');
         return;
       }
+      const pwCheck = checkPasswordStrength(password);
+      if (!pwCheck.valid) {
+        setAuthErr(pwCheck.errorMessage || PASSWORD_STRENGTH_ERROR_AR);
+        return;
+      }
       setSubmitting(true);
       const res = await registerMerchant({
         email: email.trim(),
@@ -701,7 +707,10 @@ export function MerchantPage() {
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F8F9FA] border border-[#E2E8F0]">
             <button
               type="button"
-              onClick={() => setAuthMode('login')}
+              onClick={() => {
+                setAuthMode('login');
+                setAuthErr(null);
+              }}
               className={
                 'min-h-[44px] flex items-center justify-center py-2 px-1 rounded-lg text-xs font-bold cursor-pointer transition ' +
                 (authMode === 'login' ? 'bg-[#0F172A] text-white shadow-sm' : 'text-slate-600 hover:text-[#0F172A]')
@@ -711,7 +720,10 @@ export function MerchantPage() {
             </button>
             <button
               type="button"
-              onClick={() => setAuthMode('signup')}
+              onClick={() => {
+                setAuthMode('signup');
+                setAuthErr(null);
+              }}
               className={
                 'min-h-[44px] flex items-center justify-center py-2 px-1 rounded-lg text-xs font-bold cursor-pointer transition ' +
                 (authMode === 'signup' ? 'bg-[#D97706] text-white shadow-sm' : 'text-slate-600 hover:text-[#0F172A]')
@@ -746,38 +758,43 @@ export function MerchantPage() {
             </div>
           )}
 
-          <div className="space-y-2.5">
+          <div className="space-y-1.5">
             <button
               type="button"
               disabled={submitting}
               onClick={handleGoogle}
-              className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-white border border-[#E2E8F0] text-[#0F172A] font-bold text-sm hover:bg-slate-50 transition cursor-pointer shadow-xs"
+              className="w-full min-h-[50px] flex items-center justify-center gap-3 py-3 px-4 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-sm sm:text-[0.95rem] transition cursor-pointer shadow-lg shadow-sky-500/20 active:scale-[0.99]"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                />
-              </svg>
-              المتابعة عبر حساب Google
+              <span className="w-7 h-7 rounded-lg bg-white flex items-center justify-center shrink-0 shadow-xs">
+                <svg width="18" height="18" viewBox="0 0 24 24">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+              </span>
+              <span>المتابعة السريعة عبر Google</span>
             </button>
+            <div className="text-[0.7rem] text-slate-500 text-center font-semibold">
+              الأسرع والأسهل — دخول أو تسجيل بنقرة واحدة بدون كلمة مرور
+            </div>
           </div>
 
           <div className="flex items-center gap-3 text-xs text-slate-400">
             <span className="flex-1 h-px bg-slate-200" />
-            أو بالبريد الإلكتروني
+            أو بالبريد الإلكتروني وكلمة المرور
             <span className="flex-1 h-px bg-slate-200" />
           </div>
 
@@ -830,15 +847,37 @@ export function MerchantPage() {
               onChange={(e) => setEmail(e.target.value)}
               required={isSupabaseConfigured || authMode === 'signup'}
             />
-            <input
-              className="inp"
-              type="password"
-              dir="ltr"
-              placeholder="كلمة المرور"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required={isSupabaseConfigured}
-            />
+            <div className="space-y-1.5">
+              <input
+                className="inp"
+                type="password"
+                dir="ltr"
+                autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                placeholder="كلمة المرور"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (authErr) setAuthErr(null);
+                }}
+                required={isSupabaseConfigured || authMode === 'signup'}
+              />
+              {authMode === 'signup' && (() => {
+                const st = checkPasswordStrength(password);
+                return (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[0.7rem] font-semibold">
+                    <span className={st.hasMinLength ? 'text-[#059669]' : 'text-slate-500'}>
+                      {st.hasMinLength ? '✓' : '•'} 8 أحرف على الأقل
+                    </span>
+                    <span className={st.hasEnglishLetter ? 'text-[#059669]' : 'text-slate-500'}>
+                      {st.hasEnglishLetter ? '✓' : '•'} حروف إنجليزية
+                    </span>
+                    <span className={st.hasDigit ? 'text-[#059669]' : 'text-slate-500'}>
+                      {st.hasDigit ? '✓' : '•'} أرقام
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
 
             {authErr && <div className="text-xs text-rose-600 font-bold">{authErr}</div>}
             <button className="btn btn-p w-full !py-3" disabled={submitting} type="submit">

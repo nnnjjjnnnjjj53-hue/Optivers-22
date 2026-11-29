@@ -10,6 +10,7 @@ import { formatOpticalDimensions, resolveProductOpticalDimensions } from '../uti
 import { resolveStoreFrontUrl } from '../utils/bulkFrameProcessor';
 import { optimizeImageForUpload } from '../utils/imageUploadOptimizer';
 import { recordStoreFriendShare } from '../utils/storeAnalytics';
+import { encodeCompactUploadBase64 } from '../utils/splitSheetApi';
 
 const Eyewear3DViewer = lazy(() =>
   import('./Eyewear3DARStage').then((m) => ({ default: m.Eyewear3DViewer }))
@@ -320,7 +321,7 @@ function AltModal({ q, onClose }: { q: Inquiry; onClose: () => void }) {
 }
 
 function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void }) {
-  const { activeShop, updateProduct, uploadAssetToStorage, fetchProductDetails, toast } = useOptiVerse();
+  const { activeShop, updateProduct, uploadAssetToStorage, fetchProductDetails, toast, getAccessToken } = useOptiVerse();
   const [name, setName] = useState(p.name);
   const [code, setCode] = useState(p.modelCode || p.code || '');
 
@@ -358,6 +359,12 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
   const [photoChanged, setPhotoChanged] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const opticalDims = resolveProductOpticalDimensions(p);
+  const [lensWidth, setLensWidth] = useState(String(opticalDims.lensWidthMm || 52));
+  const [bridgeWidth, setBridgeWidth] = useState(String(opticalDims.bridgeWidthMm || 18));
+  const [templeLength, setTempleLength] = useState(String(opticalDims.templeLengthMm || 140));
+  const [reprocessing, setReprocessing] = useState(false);
+
   const numPrice = Math.max(0, Math.round(Number(price) || 0));
   const numDisc = Math.max(0, Math.min(90, Math.round(Number(disc) || 0)));
   const finalPrice = Math.round(numPrice * (1 - numDisc / 100));
@@ -376,10 +383,57 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
     }
   };
 
+  const handleReprocess = async () => {
+    if (reprocessing) return;
+    setReprocessing(true);
+    try {
+      toast('جاري إعادة معالجة النظارة بالذكاء الاصطناعي وخصم رصيد المعالجة...');
+      const srcUrl = previewImgUrl || p.processedImage || p.images?.[0]?.imageUrl;
+      if (!srcUrl) {
+        toast('لا توجد صورة أساسية لإعادة المعالجة');
+        return;
+      }
+      const resp = await fetch(srcUrl);
+      const blob = await resp.blob();
+      const file = new File([blob], 'reprocess.webp', { type: blob.type || 'image/webp' });
+      const { base64, mimeType } = await encodeCompactUploadBase64(file, 1600);
+      const token = await getAccessToken();
+      const res = await fetch('/api/eyewear/split-sheet', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'x-optiverse-demo-shop': activeShop.id,
+        },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType,
+          frameType: categoryChoice,
+          subCategory: categoryChoice === 'sunglasses' ? 'sun' : 'optical',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'تعذّرت إعادة المعالجة');
+      }
+      toast('تمت إعادة المعالجة بنجاح وتم تحديث صور الكتالوج ✓');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'تعذّرت إعادة المعالجة');
+    } finally {
+      setReprocessing(false);
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     const cleanName = name.trim() || p.name;
     const cleanCode = code.trim().toUpperCase() || p.code;
+    const lW = Math.max(35, Math.min(70, Number(lensWidth) || 52));
+    const bW = Math.max(10, Math.min(30, Number(bridgeWidth) || 18));
+    const tL = Math.max(110, Math.min(165, Number(templeLength) || 140));
+    const totalW = 2 * lW + bW + 10;
+    const opticalStr = `${lW}-${bW}-${tL}`;
+
     const mappedCat: FrameCat =
       categoryChoice === 'sunglasses' || categoryChoice === 'metal'
         ? 'sun'
@@ -409,11 +463,20 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
       subCategory: mappedSubCategory,
       frameShapeTag,
       isPublished,
+      lensWidthMm: lW,
+      bridgeWidthMm: bW,
+      templeLengthMm: tL,
+      totalFrameWidthMm: totalW,
       modelCalibration: {
         ...(p.modelCalibration || {}),
         material: mappedMaterial,
         frameShapeTag,
         modelCode: cleanCode,
+        lensWidthMm: lW,
+        bridgeWidthMm: bW,
+        templeLengthMm: tL,
+        totalFrameWidthMm: totalW,
+        opticalDimensions: opticalStr,
         ...(photoChanged && previewImgUrl ? { storeFrontUrl: previewImgUrl } : {}),
       },
       ...(photoChanged && previewImgUrl
@@ -565,6 +628,49 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
           </div>
         </div>
 
+        {/* 3 Editable Optical Dimension Fields */}
+        <div className="space-y-1.5 rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3">
+          <div className="text-xs font-bold text-slate-700">الأبعاد البصرية (mm):</div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="text-[0.68rem] text-slate-600 block mb-0.5">عرض العدسة</label>
+              <input
+                type="number"
+                min="35"
+                max="70"
+                dir="ltr"
+                className="inp text-center font-mono text-xs font-bold"
+                value={lensWidth}
+                onChange={(e) => setLensWidth(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="text-[0.68rem] text-slate-600 block mb-0.5">الجسر</label>
+              <input
+                type="number"
+                min="10"
+                max="30"
+                dir="ltr"
+                className="inp text-center font-mono text-xs font-bold"
+                value={bridgeWidth}
+                onChange={(e) => setBridgeWidth(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="text-[0.68rem] text-slate-600 block mb-0.5">الذراع</label>
+              <input
+                type="number"
+                min="110"
+                max="165"
+                dir="ltr"
+                className="inp text-center font-mono text-xs font-bold"
+                value={templeLength}
+                onChange={(e) => setTempleLength(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+
         {/* Field 5: Publish Toggle + Save */}
         <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 flex items-center justify-between gap-3">
           <div>
@@ -577,14 +683,24 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
           <Switch on={isPublished} onChange={setIsPublished} />
         </div>
 
-        <button
-          type="button"
-          disabled={saving || uploadingPhoto}
-          onClick={save}
-          className="btn bg-[#D97706] hover:bg-[#B45309] text-white w-full !py-3 shadow-sm"
-        >
-          <I n="check" s={17} /> {saving ? 'جاري الحفظ...' : 'حفظ التعديلات'}
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={reprocessing || saving}
+            onClick={handleReprocess}
+            className="btn btn-g !bg-white hover:!bg-slate-100 !text-slate-800 border border-slate-300 w-full !py-3 font-bold text-xs"
+          >
+            <I n="refresh" s={14} /> {reprocessing ? 'جاري إعادة المعالجة...' : 'إعادة المعالجة بالذكاء الاصطناعي'}
+          </button>
+          <button
+            type="button"
+            disabled={saving || uploadingPhoto || reprocessing}
+            onClick={save}
+            className="btn bg-[#D97706] hover:bg-[#B45309] text-white w-full !py-3 shadow-sm font-extrabold text-xs"
+          >
+            <I n="check" s={15} /> {saving ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+          </button>
+        </div>
       </div>
     </Modal>
   );

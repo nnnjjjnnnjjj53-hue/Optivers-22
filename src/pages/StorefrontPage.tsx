@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { CATS, DEFAULT_SHOP_ID, FRAME_COLORS, LENS_COLORS, TYPES, faceMatch, resolveStoreTheme } from '../data/seed';
+import { CATS, DEFAULT_SHOP_ID, FRAME_COLORS, LENS_COLORS, SHAPES, TYPES, faceMatch, resolveStoreTheme } from '../data/seed';
 import {
   CUSTOM_LAB_DESIGNS,
   DEFAULT_OFFICIAL_LENS_BRANDS,
@@ -35,6 +35,7 @@ import {
 import { Glasses, MiniGlasses, getCoatingStyle } from '../components/GlassesGraphics';
 import { I, ICON_PATHS } from '../components/Icons';
 import { LegalFooterLinks } from '../components/LegalFooterLinks';
+import { PendingMerchantGate } from '../components/PendingMerchantGate';
 import { D, Egp, Empty, Modal, Pr, Stages, fmt, qBadge, waNum } from '../components/UiShared';
 import { optimizeImageForUpload } from '../utils/imageUploadOptimizer';
 import { useDebouncedValue } from '../utils/queryCache';
@@ -84,6 +85,8 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   const {
     session,
     authLoading,
+    adminPreviewShopId,
+    userMerchantShop,
     route,
     navigate,
     platformSettings,
@@ -117,6 +120,15 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     : '';
   const queryParams = new URLSearchParams(queryString);
   const isMerchantPreview = queryParams.get('preview') === 'merchant';
+  const isPendingMerchantUser = Boolean(
+    !authLoading &&
+      session &&
+      session.role === 'merchant' &&
+      !adminPreviewShopId &&
+      userMerchantShop &&
+      !userMerchantShop.isDemoAdminStore &&
+      userMerchantShop.status === 'pending'
+  );
   const isPendingBlocked = Boolean(shop && !shop.isDemoAdminStore && shop.status === 'pending');
   const isUnavailableBlocked = !shop || (!isMerchantPreview && (shop.status === 'paused' || shop.status === 'expired'));
 
@@ -147,11 +159,11 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   }, [slug, shopRetryNonce, fetchPublicShopBySlug]);
 
   useEffect(() => {
-    if (!shopLoading && isPendingBlocked) {
+    if (!shopLoading && isPendingBlocked && !isPendingMerchantUser) {
       toast('المتجر غير مفعّل حتى تأكيد الإدارة');
       navigate('/');
     }
-  }, [shopLoading, isPendingBlocked, navigate, toast]);
+  }, [shopLoading, isPendingBlocked, isPendingMerchantUser, navigate, toast]);
 
   const storeTradeName = (shop?.name || '').trim() || 'متجر البصريات';
   const theme = resolveStoreTheme(shop?.themeKey, shop?.color);
@@ -212,6 +224,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   const [selectedSize, setSelectedSize] = useState<FrameSize>('Medium');
   const [camOn, setCamOn] = useState<boolean>(autoTryOn);
   const [yaw, setYaw] = useState(0);
+  const [faceDiscoveryOpen, setFaceDiscoveryOpen] = useState(false);
 
   // Smart 2-Frame Comparison State
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -247,6 +260,61 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
 
   const [fc, setFc] = useState(cur?.frame || '#C9A24B');
   const [lc, setLc] = useState(cur?.lens || '#475569');
+
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [supportName, setSupportName] = useState('');
+  const [supportPhone, setSupportPhone] = useState('');
+  const [supportMsg, setSupportMsg] = useState('');
+  const [supportSubmitting, setSupportSubmitting] = useState(false);
+
+  const handleSendSupport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportName.trim() || !supportPhone.trim()) {
+      toast('يرجى إدخال الاسم ورقم الموبايل');
+      return;
+    }
+    setSupportSubmitting(true);
+    try {
+      const refCode = 'SUP-' + Math.floor(1000 + Math.random() * 9000);
+      const newInq: Inquiry = {
+        id: refCode,
+        shopId: shop?.id || '',
+        kind: 'support',
+        cust: supportName.trim(),
+        phone: supportPhone.trim(),
+        frameName: 'رسالة مساعدة وتواصل',
+        type: 'wayfarer',
+        frame: '#0F172A',
+        lens: '#475569',
+        lensName: 'استفسار عام',
+        brandName: '—',
+        extrasTxt: supportMsg.trim() || 'استفسار من العميل',
+        fp: 0,
+        lensPrice: 0,
+        add: 0,
+        price: 0,
+        img: null,
+        rxn: 0,
+        notes: supportMsg.trim(),
+        pd: '',
+        status: 'new',
+        stage: 'review',
+        time: 'الآن',
+        mine: false,
+      };
+      await addInquiry(newInq);
+      toast('تم إرسال رسالتك للمحل بنجاح 🎉');
+      setSupportModalOpen(false);
+      setSupportName('');
+      setSupportPhone('');
+      setSupportMsg('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'تعذّر إرسال الرسالة، حاول مرة أخرى');
+    } finally {
+      setSupportSubmitting(false);
+    }
+  };
+
   const debouncedSearch = useDebouncedValue(searchQuery, 300);
   const serverCat = cat === 'best_fit' || cat === 'best_selling' ? 'all' : cat;
   const [pagedRows, setPagedRows] = useState<Product[]>([]);
@@ -706,6 +774,10 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
         </div>
       </div>
     );
+  }
+
+  if (isPendingMerchantUser) {
+    return <PendingMerchantGate shopName={userMerchantShop?.name} />;
   }
 
   if (isPendingBlocked) {
@@ -1298,7 +1370,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
 
       {/* Translucent Frosted Glass Store Header */}
       <header className="sticky top-0 z-30 backdrop-blur-md bg-white/85 border-b border-stone-200/75">
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+        <div className="max-w-7xl mx-auto px-3 sm:px-5 py-1.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           <div className="justify-self-start flex items-center min-w-0">
             {directoryEnabled && (
               <button
@@ -1728,6 +1800,37 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                 )}
               </div>
 
+              {/* 10-Second Face Discovery AI Banner */}
+              <div className="rounded-2xl p-4 bg-gradient-to-r from-amber-500/15 via-sky-500/10 to-amber-500/5 border-2 border-amber-300 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3 text-start">
+                <div className="flex items-center gap-3">
+                  <span className="w-12 h-12 rounded-2xl bg-[#0F172A] text-amber-300 flex items-center justify-center text-xl shrink-0 shadow-xs">
+                    ✨
+                  </span>
+                  <div>
+                    <h3 className="font-extrabold text-[#0F172A] text-sm sm:text-base">
+                      محتار تختار إيه؟ اكتشف النظارة الأنسب لوجهك في 10 ثوانٍ
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      افحص شكل وتدويرة وجهك بالكاميرا لاقتراح أفضل 3 موديلات تبرز ملامحك فوراً
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFaceDiscoveryOpen(true);
+                    if (products[0]) {
+                      setCurId(products[0].id);
+                    }
+                    setCamOn(true);
+                  }}
+                  className="btn !bg-[#0F172A] hover:!bg-slate-800 !text-amber-300 font-extrabold text-xs sm:text-sm py-2.5 px-4 rounded-xl shadow-xs shrink-0 whitespace-nowrap cursor-pointer transition-transform duration-150 active:scale-[0.97]"
+                >
+                  📸 اكتشف نظارتك المثالية
+                </button>
+              </div>
+
               {/* Search Input & Horizontal Category Chips */}
               <div className="space-y-3">
                 <div className="relative">
@@ -1805,6 +1908,9 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                       const activeVariant =
                         groupVariants.find((gp) => (gp.frameHexColor || gp.frame) === activeSwatch) || p;
                       const storeImg = resolveStoreFrontUrl(activeVariant);
+                      const st = p.stock ?? activeVariant.stock ?? 1;
+                      const isLowStock = st > 0 && st <= 2;
+                      const lowStockLabel = st === 1 ? 'باقي قطعة واحدة فقط 🔥' : 'باقي قطعتين فقط 🔥';
 
                       return (
                         <div
@@ -1821,8 +1927,15 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                               imageUrl={storeImg}
                             />
 
+                            {/* Low Stock Badge */}
+                            {isLowStock && (
+                              <span className="absolute top-2.5 start-2.5 z-10 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[0.65rem] font-extrabold shadow-xs">
+                                {lowStockLabel}
+                              </span>
+                            )}
+
                             {/* Clean Wishlist Heart */}
-                            <span className="absolute top-2.5 start-2.5 z-10">
+                            <span className={isLowStock ? 'absolute bottom-2.5 start-2.5 z-10' : 'absolute top-2.5 start-2.5 z-10'}>
                               <Heart p={activeVariant} />
                             </span>
 
@@ -1849,20 +1962,50 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                             <Pr x={activeVariant} />
                           </div>
 
-                          {/* Quiet Luxury Primary Try-On CTA */}
+                          {/* Try-On + Order Now Buttons */}
+                          <div className="mt-3 grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCurId(activeVariant.id);
+                                setFc(activeSwatch);
+                                setDetailId(null);
+                                setCamOn(true);
+                              }}
+                              className="min-h-[44px] py-2.5 px-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#FAF8F5] text-xs font-extrabold shadow-xs cursor-pointer transition-all duration-150 active:scale-[0.97] flex items-center justify-center gap-1.5"
+                            >
+                              <I n="camera" s={14} />
+                              <span>جرّب على وجهك</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCurId(activeVariant.id);
+                                setFc(activeSwatch);
+                                setDirectLensMode('specialist');
+                                setDirectLensChoiceId('');
+                                setDirectOrder({ product: activeVariant, color: activeSwatch, size: selectedSize });
+                              }}
+                              className="min-h-[44px] py-2.5 px-2 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-extrabold shadow-xs cursor-pointer transition-all duration-150 active:scale-[0.97] flex items-center justify-center gap-1.5"
+                            >
+                              <span>🛒 اطلب الآن</span>
+                            </button>
+                          </div>
+
+                          {/* Share with Friends Button */}
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setCurId(activeVariant.id);
-                              setFc(activeSwatch);
-                              setDetailId(null);
-                              setCamOn(true);
+                              void shareProductDirect(activeVariant);
                             }}
-                            className="mt-3 w-full min-h-[44px] py-2.5 px-3 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#FAF8F5] text-xs font-extrabold shadow-xs cursor-pointer transition-all duration-150 active:scale-[0.97] flex items-center justify-center gap-1.5"
+                            className="mt-2 w-full min-h-[38px] py-2 px-3 rounded-xl bg-stone-100 hover:bg-stone-200/80 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
                           >
-                            <I n="camera" s={14} />
-                            <span>جرّب على وجهك</span>
+                            <I n="share" s={14} />
+                            <span>شارك مع صحابك</span>
                           </button>
                         </div>
                       );
@@ -2233,7 +2376,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                             <I n="receipt" s={24} />
                           </span>
                           <div className="text-xs sm:text-sm font-bold text-[#0F172A] mt-1">
-                            استخدم كشف تجريبي
+                            استخدم كشف توضيحي
                           </div>
                           <div className="text-[0.68rem] text-slate-500">لتجربة الشاشة فقط</div>
                         </button>
@@ -2242,7 +2385,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                       <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 flex items-center gap-3">
                         <div className="w-20 shrink-0 rounded-lg overflow-hidden border border-slate-200">
                           {img === 'demo' ? (
-                            <div className="text-xs p-2.5 bg-white text-[#0F172A] font-bold text-center">كشف تجريبي</div>
+                            <div className="text-xs p-2.5 bg-white text-[#0F172A] font-bold text-center">كشف توضيحي</div>
                           ) : rxLocalPreview === 'pdf' || img.endsWith('.pdf') ? (
                             <div className="text-xs p-2.5 bg-white text-[#0F172A] font-bold text-center">ملف PDF</div>
                           ) : (
@@ -2698,7 +2841,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                             <I n="receipt" s={26} />
                           </span>
                           <div className="text-xs sm:text-sm font-bold text-[#0F172A] mt-1">
-                            استخدم كشف تجريبي
+                            استخدم كشف توضيحي
                           </div>
                           <div className="text-[0.68rem] text-slate-500">لتجربة الشاشة فقط</div>
                         </button>
@@ -2708,7 +2851,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                         <div className="w-24 shrink-0 rounded-lg overflow-hidden border border-slate-200">
                           {img === 'demo' ? (
                             <div className="text-xs p-3 bg-[#F8F9FA] text-[#0F172A] font-bold text-center">
-                              كشف تجريبي
+                              كشف توضيحي
                             </div>
                           ) : rxLocalPreview === 'pdf' || img.endsWith('.pdf') ? (
                             <div className="text-xs p-3 bg-[#F8F9FA] text-[#0F172A] font-bold text-center">
@@ -3376,7 +3519,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
               <div className="rounded-2xl bg-[#F8F9FA] border border-emerald-300 p-2.5 flex items-center gap-3">
                 <div className="w-16 h-16 shrink-0 rounded-lg overflow-hidden border border-slate-200 bg-white flex items-center justify-center">
                   {img === 'demo' ? (
-                    <span className="text-[0.65rem] font-bold">كشف تجريبي</span>
+                    <span className="text-[0.65rem] font-bold">كشف توضيحي</span>
                   ) : rxLocalPreview === 'pdf' || img.endsWith('.pdf') ? (
                     <span className="text-[0.65rem] font-bold">ملف PDF</span>
                   ) : (
@@ -3454,6 +3597,245 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
         </Modal>
       )}
 
+      {/* 10-Second AI Face Shape Analysis & Recommendation Modal */}
+      {faceDiscoveryOpen && (
+        <Modal
+          title="✨ اكتشف النظارة الأنسب لوجهك في 10 ثوانٍ"
+          onClose={() => setFaceDiscoveryOpen(false)}
+          w="max-w-2xl"
+        >
+          <div className="space-y-4 text-start">
+            <div className="bg-gradient-to-r from-amber-500/10 via-sky-500/10 to-amber-500/5 border border-amber-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-10 h-10 rounded-xl bg-[#0F172A] text-amber-300 flex items-center justify-center text-lg shrink-0">
+                  ✨
+                </span>
+                <div>
+                  <div className="text-xs text-slate-500 font-bold">شكل وجهك المحسوب حالياً</div>
+                  <div className="text-sm font-extrabold text-[#0F172A] flex items-center gap-2 mt-0.5">
+                    <span>وجه {SHAPES[face] || face}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[#059669] border border-emerald-200 text-[0.65rem] font-bold">
+                      فحص محلي آمن 100%
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[0.72rem] text-slate-500 font-bold">تعديل يدوي:</span>
+                {(['oval', 'round', 'square'] as FaceShape[]).map((shapeKey) => (
+                  <button
+                    key={shapeKey}
+                    type="button"
+                    onClick={() => setFace(shapeKey)}
+                    className={
+                      'px-2.5 py-1 rounded-xl text-xs font-bold transition-all duration-150 cursor-pointer ' +
+                      (face === shapeKey
+                        ? 'bg-[#0F172A] text-amber-300 shadow-xs'
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100')
+                    }
+                  >
+                    {SHAPES[shapeKey]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(() => {
+              const topThree = [...products]
+                .sort((a, b) => faceMatch(b, face) - faceMatch(a, face))
+                .slice(0, 3);
+
+              if (topThree.length === 0) {
+                return (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    لا توجد نظارات متوفرة حالياً في المتجر للتوصية بها.
+                  </div>
+                );
+              }
+
+              return (
+                <div>
+                  <div className="text-xs font-extrabold text-[#0F172A] mb-2.5 flex items-center justify-between">
+                    <span>أفضل 3 نظارات متوافقة مع ملامحك ({topThree.length} موديلات):</span>
+                    <span className="text-[0.7rem] text-slate-500 font-normal">مرتبة بحسب نسبة التوافق</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {topThree.map((item, idx) => {
+                      const score = faceMatch(item, face);
+                      const swatch = item.availableColors?.[0] || item.frame || '#0F172A';
+                      const frameImg = item.storeFrontUrl || item.processedImage || item.images?.[0]?.imageUrl || '';
+                      return (
+                        <div
+                          key={item.id}
+                          className="relative bg-white rounded-2xl border border-stone-200 p-3 shadow-xs flex flex-col justify-between hover:border-amber-300 transition-all duration-150 text-start"
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[#059669] border border-emerald-200 text-[0.65rem] font-extrabold">
+                              توافق {score}%
+                            </span>
+                            <span className="text-[0.72rem] font-extrabold text-amber-500 tabular-nums">
+                              #{idx + 1}
+                            </span>
+                          </div>
+
+                          <div
+                            className="h-28 flex items-center justify-center p-2 cursor-pointer bg-stone-50 rounded-xl my-1.5"
+                            onClick={() => {
+                              setDetailId(item.id);
+                              setFaceDiscoveryOpen(false);
+                            }}
+                          >
+                            <img
+                              src={frameImg}
+                              alt={item.name}
+                              className="max-h-full max-w-full object-contain"
+                              loading="lazy"
+                            />
+                          </div>
+
+                          <div className="mt-1">
+                            <div className="font-extrabold text-xs text-[#0F172A] truncate" title={item.name}>
+                              {item.name}
+                            </div>
+                            <div className="text-xs font-extrabold text-[#0284C7] mt-0.5">
+                              <Pr x={item} />
+                            </div>
+                          </div>
+
+                          <div className="mt-3 grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCurId(item.id);
+                                setFc(swatch);
+                                setCamOn(true);
+                                setFaceDiscoveryOpen(false);
+                              }}
+                              className="btn !bg-[#0F172A] hover:!bg-slate-800 !text-amber-300 text-[0.68rem] font-extrabold py-2 px-1 rounded-xl whitespace-nowrap cursor-pointer transition-transform duration-150 active:scale-[0.97]"
+                            >
+                              جرّب لايف 🤳
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCurId(item.id);
+                                setFc(swatch);
+                                setDirectLensMode('specialist');
+                                setDirectLensChoiceId('');
+                                setDirectOrder({ product: item, color: swatch, size: 'Medium' });
+                                setFaceDiscoveryOpen(false);
+                              }}
+                              className="btn bg-[#D97706] hover:bg-[#B45309] text-white text-[0.68rem] font-extrabold py-2 px-1 rounded-xl whitespace-nowrap cursor-pointer transition-transform duration-150 active:scale-[0.97]"
+                            >
+                              اطلب الآن 🛒
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setCamOn(true);
+                  setFaceDiscoveryOpen(false);
+                }}
+                className="btn btn-sm btn-s font-bold text-xs flex items-center gap-1.5"
+              >
+                <I n="camera" s={14} /> فحص ملامح الوجه لايف بالكاميرا
+              </button>
+              <button
+                type="button"
+                onClick={() => setFaceDiscoveryOpen(false)}
+                className="btn btn-sm btn-d text-xs"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Quick Customer Support Modal */}
+      {supportModalOpen && (
+        <Modal
+          title="💬 مساعدة وتواصل سريع مع المحل"
+          onClose={() => setSupportModalOpen(false)}
+          w="max-w-md"
+        >
+          <form onSubmit={handleSendSupport} className="space-y-3.5 text-start">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              عندك استفسار عن مقاس نظارة، كشف طبي، أو أسعار العدسات؟ اترك بياناتك ورسالتك وسيتواصل معك فريق {storeTradeName} فوراً.
+            </p>
+
+            <div>
+              <label className="block text-xs font-bold text-[#0F172A] mb-1">الاسم بالكامل *</label>
+              <input
+                type="text"
+                required
+                className="inp w-full"
+                placeholder="أحمد محمد"
+                value={supportName}
+                onChange={(e) => setSupportName(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#0F172A] mb-1">رقم الموبايل / واتساب *</label>
+              <input
+                type="tel"
+                required
+                dir="ltr"
+                className="inp w-full"
+                placeholder="010xxxxxxxx"
+                value={supportPhone}
+                onChange={(e) => setSupportPhone(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#0F172A] mb-1">الرسالة أو الاستفسار *</label>
+              <textarea
+                required
+                rows={3}
+                className="inp w-full resize-none"
+                placeholder="اكتب استفسارك هنا بالتفصيل..."
+                value={supportMsg}
+                onChange={(e) => setSupportMsg(e.target.value)}
+              />
+            </div>
+
+            <div className="pt-2 flex flex-col gap-2">
+              <button
+                type="submit"
+                disabled={supportSubmitting}
+                className="btn bg-[#0284C7] hover:bg-[#0369A1] text-white w-full py-3 text-sm font-extrabold shadow-sm active:scale-[0.97] transition-transform duration-150 cursor-pointer"
+              >
+                {supportSubmitting ? 'جاري إرسال الرسالة...' : 'إرسال الرسالة للمحل الآن'}
+              </button>
+
+              {shop?.wa && (
+                <a
+                  href={`https://wa.me/${waNum(shop.wa)}?text=${encodeURIComponent(`السلام عليكم، أحتاج مساعدة بخصوص منتجات متجر ${storeTradeName}`)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn bg-emerald-600 hover:bg-emerald-700 text-white w-full py-2.5 text-xs font-bold shadow-xs flex items-center justify-center gap-1.5"
+                >
+                  <I n="msg" s={14} /> أو تواصل فوراً عبر واتساب المحل
+                </a>
+              )}
+            </div>
+          </form>
+        </Modal>
+      )}
+
       <nav className="fixed bottom-0 inset-x-0 z-40 glass-s border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]">
         {(() => {
           const midIdx = Math.floor(nav.length / 2);
@@ -3511,6 +3893,17 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                 </span>
               </button>
               {secondHalf.map(renderNavBtn)}
+              <button
+                type="button"
+                onClick={() => setSupportModalOpen(true)}
+                className="relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[.66rem] font-bold text-slate-500 hover:text-[#0284C7] transition-all duration-150 active:scale-[0.97] cursor-pointer"
+                title="مساعدة وتواصل"
+              >
+                <span className="relative">
+                  <I n="msg" s={20} />
+                </span>
+                <span className="truncate">مساعدة</span>
+              </button>
             </div>
           );
         })()}

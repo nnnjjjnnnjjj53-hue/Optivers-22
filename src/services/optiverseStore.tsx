@@ -532,6 +532,7 @@ export interface StoreCtxValue {
   shops: Shop[];
   setShops: React.Dispatch<React.SetStateAction<Shop[]>>;
   activeShop: Shop;
+  userMerchantShop: Shop | null;
   userHasShop: boolean;
   refreshUserSessionAndShop: () => Promise<Shop | null>;
   setActiveShopSlug: (slug: string) => void;
@@ -2705,7 +2706,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     setSession(nextSess);
     await hydrateFromSupabase({ role: 'merchant', shopId, force: true });
     if (mapped) {
-      setShops((prev) => (prev.some((s) => s.id === mapped!.id) ? prev : [mapped!, ...prev]));
+      setShops((prev) => [mapped!, ...prev.filter((s) => s.id !== mapped!.id)]);
     }
     return mapped;
   }, [hydrateFromSupabase]);
@@ -4696,6 +4697,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         shops,
         setShops,
         activeShop,
+        userMerchantShop: userMerchantShop ?? null,
         userHasShop,
         refreshUserSessionAndShop,
         setActiveShopSlug,

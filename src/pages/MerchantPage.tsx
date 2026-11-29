@@ -22,6 +22,7 @@ import { ExamThumb, MiniGlasses } from '../components/GlassesGraphics';
 import { I } from '../components/Icons';
 import { LegalFooterLinks, MerchantSignupConsentNotice } from '../components/LegalFooterLinks';
 import { MerchantLensMatrixManager } from '../components/MerchantLensMatrixManager';
+import { PendingMerchantGate } from '../components/PendingMerchantGate';
 import { PWAInstallButton } from '../components/PWAInstallPrompt';
 import { useDebouncedValue } from '../utils/queryCache';
 import { resolveAngled45Url, resolveStoreFrontUrl } from '../utils/bulkFrameProcessor';
@@ -242,8 +243,11 @@ export function MerchantPage() {
   const [sec, setSec] = useState<MerchantSection>(() => normalizeMerchantSection(initialMerchantState.sec));
   const [code, setCode] = useState('');
   const [prodSearch, setProdSearch] = useState('');
-  const [crmView, setCrmView] = useState<'all' | 'orders' | 'customers'>('all');
+  const [crmView, setCrmView] = useState<'orders' | 'customers' | 'reminders'>('orders');
   const [crmSearch, setCrmSearch] = useState('');
+  const [ledgerModalOpen, setLedgerModalOpen] = useState(false);
+  const [manualCustModalOpen, setManualCustModalOpen] = useState(false);
+  const [reminderInfoModalOpen, setReminderInfoModalOpen] = useState(false);
   const [ledgerScanning, setLedgerScanning] = useState(false);
   const [scannedLedgerRows, setScannedLedgerRows] = useState<ScannedLedgerCustomer[]>([]);
   const [savingScannedRows, setSavingScannedRows] = useState(false);
@@ -1070,6 +1074,15 @@ export function MerchantPage() {
     );
   }
 
+  if (
+    !isAdminRole(session.role) &&
+    !adminPreviewShopId &&
+    !activeShop.isDemoAdminStore &&
+    activeShop.status === 'pending'
+  ) {
+    return <PendingMerchantGate shopName={activeShop.name} />;
+  }
+
   // Strictly scoped to activeShop.id!
   const shopProducts = products.filter((p) => p.shopId === activeShop.id && !p.isDeleted);
   const shopInq = inq.filter((q) => q.shopId === activeShop.id);
@@ -1708,57 +1721,19 @@ export function MerchantPage() {
         </div>
       }
     >
-      {/* Admin Preview Mode Top Banner */}
+      {/* Admin Preview Mode Top Indicator */}
       {(adminPreviewShopId || (isAdminRole(session?.role) && activeShop.isDemoAdminStore)) && (
-        <div className="mb-4 rounded-2xl p-4 bg-amber-500/15 border-2 border-amber-500/40 text-amber-950 dark:text-amber-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-4 rounded-2xl p-3 sm:p-4 bg-amber-500/15 border-2 border-amber-500/40 text-amber-950 dark:text-amber-200 shadow-sm flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 font-black text-sm sm:text-base">
             <span className="text-xl">🧪</span>
-            <span>وضع معاينة الأدمن — متجر تجريبي ({activeShop.name})</span>
+            <span>وضع معاينة الإدارة العليا — {activeShop.name}</span>
           </div>
-          <button
-            type="button"
-            className="btn btn-sm !bg-amber-600 hover:!bg-amber-700 !text-white font-bold whitespace-nowrap shrink-0 shadow-xs cursor-pointer"
-            onClick={exitAdminPreview}
-          >
-            العودة للإدارة العليا
-          </button>
+          <span className="text-xs font-bold text-amber-800 bg-amber-100/80 px-2.5 py-1 rounded-lg">
+            (زر العودة متوفر بأعلى الشاشة)
+          </span>
         </div>
       )}
 
-      {isPendingShop && (
-        <div className="mb-4 rounded-2xl p-4 bg-amber-50 border-2 border-amber-300 shadow-sm flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="font-extrabold text-amber-950 text-sm sm:text-base">
-              ⏳ حسابك بانتظار تأكيد الإدارة — هنتواصل معاك قريبًا
-            </div>
-            <div className="text-xs text-amber-800">
-              يمكنك حالياً تجهيز ورفع حتى 3 نظارات تجريبية في الكتالوج لحين تفعيل متجرك من الإدارة.
-            </div>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap shrink-0">
-            <button
-              type="button"
-              className="btn btn-g btn-sm !border-amber-300 !text-amber-950 hover:!bg-amber-100"
-              onClick={async () => {
-                await refreshUserSessionAndShop();
-                toast('تم تحديث حالة المتجر ✓');
-              }}
-            >
-              <I n="refresh" s={13} /> تحديث الحالة
-            </button>
-            <a
-              className="btn !bg-[#059669] hover:!bg-[#047857] !text-white btn-sm shrink-0"
-              href={`https://wa.me/${import.meta.env.VITE_ADMIN_WA || '201000000000'}?text=${encodeURIComponent(
-                `مرحباً إدارة OptiVerse، تم تسجيل متجر "${activeShop.name}" وهو بانتظار تأكيد التفعيل.`
-              )}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <I n="msg" s={14} /> تواصل مع الإدارة عبر واتساب
-            </a>
-          </div>
-        </div>
-      )}
       {sec === 'home' && (
         <>
           {!isDemoAdmin && expiredOrPaused ? (
@@ -1836,7 +1811,7 @@ export function MerchantPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setCrmView('customers');
+                    setCrmView('reminders');
                     setSec('crm');
                   }}
                   className="btn bg-[#0F172A] hover:bg-slate-800 text-white btn-sm text-xs shrink-0"
@@ -1997,44 +1972,46 @@ export function MerchantPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {/* 1. Store Visits (Today / Total) */}
-              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 flex flex-col justify-between gap-2">
+              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-4 flex flex-col justify-between gap-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-600">👁️ زيارات المتجر</span>
+                  <span className="text-xs font-extrabold text-slate-700">👁️ زيارات المتجر</span>
                   <span className="text-[0.65rem] font-bold text-[#0284C7] bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-lg">
-                    اليوم / الإجمالي
+                    تفاعل الزوار
                   </span>
                 </div>
-                <div className="flex items-baseline gap-1.5 tabular-nums" dir="ltr" style={{ textAlign: 'start' }}>
+                <div className="flex items-baseline gap-2 tabular-nums" dir="ltr" style={{ textAlign: 'start' }}>
                   <span className="text-2xl font-extrabold text-[#0F172A]">{fmt(liveStats.todayVisits)}</span>
-                  <span className="text-sm font-bold text-slate-400">/ {fmt(liveStats.totalVisits)}</span>
+                  <span className="text-sm font-bold text-slate-400">اليوم · {fmt(liveStats.totalVisits)} الإجمالي</span>
                 </div>
-                <div className="text-[0.68rem] text-slate-500">
-                  اليوم <b className="text-[#0F172A]">{fmt(liveStats.todayVisits)}</b> · الإجمالي{' '}
-                  <b className="text-[#0F172A]">{fmt(liveStats.totalVisits)}</b>
+                <div className="text-[0.7rem] text-slate-500">
+                  معدل التصفح وزيارات العملاء لرابط المتجر
                 </div>
               </div>
 
               {/* 2. Live 3D Face Camera Try-Ons */}
-              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 flex flex-col justify-between gap-2">
+              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-4 flex flex-col justify-between gap-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-600">🤳 تجارب الكاميرا الحية 3D على الوجه</span>
+                  <span className="text-xs font-extrabold text-slate-700">🤳 تجارب الكاميرا 3D على الوجه</span>
+                  <span className="text-[0.65rem] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
+                    مقياس 1:1
+                  </span>
                 </div>
                 <div className="text-2xl font-extrabold text-[#0284C7] tabular-nums" dir="ltr" style={{ textAlign: 'start' }}>
                   {fmt(liveStats.totalTryons)}
                 </div>
-                <div className="text-[0.68rem] text-slate-500">
+                <div className="text-[0.7rem] text-slate-500">
                   تجارب اليوم: <b className="text-[#0F172A]">{fmt(liveStats.todayTryons)}</b> تجربة حية
                 </div>
               </div>
 
               {/* 3. Top Tried Frame Today (Name + Image) */}
-              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 flex flex-col justify-between gap-2">
-                <div className="text-xs font-extrabold text-slate-600">🔥 النظارة الأكثر تجربة اليوم</div>
+              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-4 flex flex-col justify-between gap-2.5">
+                <div className="text-xs font-extrabold text-slate-700">🔥 النظارة الأكثر تجربة اليوم</div>
                 {liveStats.topTriedFrameToday ? (
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-16 h-11 rounded-xl bg-white border border-slate-200 flex items-center justify-center p-1 shrink-0 overflow-hidden">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-16 h-12 rounded-xl bg-white border border-slate-200 flex items-center justify-center p-1 shrink-0 overflow-hidden">
                       {liveStats.topTriedFrameToday.imageUrl ? (
                         <img
                           src={liveStats.topTriedFrameToday.imageUrl}
@@ -2050,10 +2027,10 @@ export function MerchantPage() {
                       )}
                     </div>
                     <div className="min-w-0">
-                      <div className="font-extrabold text-xs text-[#0F172A] truncate">
+                      <div className="font-extrabold text-xs sm:text-sm text-[#0F172A] truncate">
                         {liveStats.topTriedFrameToday.name}
                       </div>
-                      <div className="text-[0.68rem] font-bold text-[#D97706] tabular-nums">
+                      <div className="text-[0.7rem] font-bold text-[#D97706] tabular-nums">
                         {fmt(liveStats.topTriedFrameToday.count)} تجربة اليوم
                       </div>
                     </div>
@@ -2066,9 +2043,9 @@ export function MerchantPage() {
               </div>
 
               {/* 4. Friend Shares (Free Viral Reach) */}
-              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 flex flex-col justify-between gap-2">
+              <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-4 flex flex-col justify-between gap-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-600">📤 مشاركات الأصدقاء</span>
+                  <span className="text-xs font-extrabold text-slate-700">📤 مشاركات الأصدقاء</span>
                   <span className="text-[0.65rem] font-bold text-[#059669] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
                     الانتشار المجاني
                   </span>
@@ -2076,7 +2053,7 @@ export function MerchantPage() {
                 <div className="text-2xl font-extrabold text-[#059669] tabular-nums" dir="ltr" style={{ textAlign: 'start' }}>
                   {fmt(liveStats.totalShares)}
                 </div>
-                <div className="text-[0.68rem] text-slate-500">
+                <div className="text-[0.7rem] text-slate-500">
                   اليوم: <b className="text-[#0F172A]">{fmt(liveStats.todayShares)}</b> مشاركة مع الأصدقاء
                 </div>
               </div>
@@ -2433,34 +2410,25 @@ export function MerchantPage() {
                           </div>
                         </div>
 
-                        <div className="space-y-1.5 mt-auto">
-                          <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 mt-auto pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            className="btn btn-g btn-sm flex-1 !text-xs !py-2"
+                            onClick={() => setModal({ t: 'editprod', p })}
+                            title="تعديل النظارة"
+                          >
+                            <I n="edit" s={13} /> تعديل
+                          </button>
+                          {canShowStoreAccess && (
                             <button
                               type="button"
-                              className="btn btn-g btn-sm flex-1"
-                              onClick={() => setModal({ t: 'editprod', p })}
+                              className="btn btn-tryon btn-sm flex-1 !text-xs !py-2"
+                              onClick={() => navigate(`/s/${activeShop.slug}/f/${p.id}?preview=merchant`)}
+                              title="معاينة في المتجر"
                             >
-                              <I n="edit" s={13} /> تعديل
+                              <I n="eye" s={13} /> معاينة
                             </button>
-                            {canShowStoreAccess && (
-                              <button
-                                type="button"
-                                className="btn btn-tryon btn-sm flex-1"
-                                onClick={() => navigate(`/s/${activeShop.slug}/f/${p.id}?preview=merchant`)}
-                              >
-                                <I n="eye" s={13} /> معاينة
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-d btn-sm !px-2.5 shrink-0"
-                              title="حذف"
-                              aria-label="حذف"
-                              onClick={() => setModal({ t: 'delprod', p })}
-                            >
-                              <I n="trash" s={13} />
-                            </button>
-                          </div>
+                          )}
                           {canShowStoreAccess && (
                             <button
                               type="button"
@@ -2468,11 +2436,21 @@ export function MerchantPage() {
                                 setAdTone('catchy');
                                 setAdModalProduct(p);
                               }}
-                              className="w-full py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition"
+                              className="btn btn-sm !bg-amber-50 hover:!bg-amber-100 !border-amber-200 !text-amber-900 font-extrabold !text-xs !py-2 flex-1 whitespace-nowrap"
+                              title="كتابة إعلان جذاب بالذكاء الاصطناعي"
                             >
-                              <span>✨ اكتب إعلان للنظارة</span>
+                              <span>✨ إعلان بالـ AI</span>
                             </button>
                           )}
+                          <button
+                            type="button"
+                            className="btn btn-d btn-sm !px-2.5 !py-2 shrink-0"
+                            title="حذف"
+                            aria-label="حذف"
+                            onClick={() => setModal({ t: 'delprod', p })}
+                          >
+                            <I n="trash" s={13} />
+                          </button>
                         </div>
                       </div>
                     );
@@ -3011,36 +2989,66 @@ export function MerchantPage() {
             })()}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 mb-5">
-            {(
-              [
-                ['all', `عرض الكل (${shopInq.length + shopCrm.length})`],
-                ['orders', `طلبات الواتساب والكشوفات (${shopInq.length})`],
-                ['customers', `قاعدة العملاء والتذكيرات (${shopCrm.length})`],
-              ] as const
-            ).map(([id, label]) => (
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0]">
+              {(
+                [
+                  ['orders', `الطلبات ورسائل العملاء (${shopInq.length})`],
+                  ['customers', `قاعدة العملاء (${shopCrm.length})`],
+                  ['reminders', `تذكيرات اليوم (${dueTodayCustomers.length})`],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setCrmView(id)}
+                  className={
+                    'px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ' +
+                    (crmView === id
+                      ? 'bg-[#0F172A] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-[#0F172A]')
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
               <button
-                key={id}
                 type="button"
-                onClick={() => setCrmView(id)}
-                className={
-                  'px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ' +
-                  (crmView === id
-                    ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-sm'
-                    : 'bg-white text-slate-700 border-[#E2E8F0] hover:border-[#0284C7]')
-                }
+                onClick={() => setLedgerModalOpen(true)}
+                className="btn btn-g btn-sm text-xs font-extrabold"
+                title="مسح الدفتر الورقي بالـ AI"
               >
-                {label}
+                📸 مسح الدفتر الورقي
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setManualCustModalOpen(true)}
+                className="btn btn-p btn-sm text-xs font-extrabold"
+                title="إضافة عميل يدوياً"
+              >
+                + إضافة عميل يدوياً
+              </button>
+              <button
+                type="button"
+                onClick={() => setReminderInfoModalOpen(true)}
+                className="w-8 h-8 rounded-xl bg-sky-50 hover:bg-sky-100 text-[#0284C7] border border-sky-200 flex items-center justify-center cursor-pointer font-bold text-sm"
+                title="شرح مواعيد التذكيرات التلقائية"
+                aria-label="شرح مواعيد التذكيرات"
+              >
+                ℹ️
+              </button>
+            </div>
           </div>
 
-          {/* 1. WhatsApp Orders & Medical Prescriptions */}
-          {crmView !== 'customers' && (
+          {/* 1. Orders & Customer Messages View */}
+          {crmView === 'orders' && (
             <div className="mb-6 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-extrabold text-sm sm:text-base text-[#0F172A]">
-                  طلبات الواتساب والكشوفات الطبية ({inqTotalCount ?? shopInq.length})
+                  طلبات الواتساب ورسائل العملاء ({inqTotalCount ?? shopInq.length})
                 </h3>
                 {newCount > 0 && <span className="badge b-warn">{newCount} جديدة بانتظار المراجعة</span>}
               </div>
@@ -3057,90 +3065,141 @@ export function MerchantPage() {
                 <>
                   {(pagedInq.length > 0 || debouncedCrmSearch ? pagedInq : shopInq).map((rawQ) => {
                     const q = shopInq.find((x) => x.id === rawQ.id) || rawQ;
+                    if (q.kind === 'support') {
+                      return (
+                        <div key={q.id} className="glass rounded-2xl p-4 border border-sky-200 bg-sky-50/20 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <span className="w-8 h-8 rounded-xl bg-sky-100 text-[#0284C7] flex items-center justify-center text-sm font-bold">
+                                💬
+                              </span>
+                              <div>
+                                <div className="font-extrabold text-[#0F172A] text-sm flex items-center gap-2">
+                                  <span>{q.cust}</span>
+                                  <span className="text-xs font-mono text-slate-500 font-normal">({q.id})</span>
+                                </div>
+                                <div className="text-xs text-slate-500 font-mono" dir="ltr" style={{ textAlign: 'start' }}>
+                                  {q.phone} · {q.time}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="badge b-info font-extrabold text-xs">💬 رسالة</span>
+                          </div>
+
+                          <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs sm:text-sm text-slate-800 leading-6">
+                            {q.notes || q.extrasTxt || 'رسالة استفسار من العميل'}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+                            <a
+                              href={`https://wa.me/${waNum(q.phone)}?text=${encodeURIComponent(
+                                `أهلاً بك ${q.cust}، معك ${activeShop.name} بخصوص استفسارك:\n"${q.notes || q.extrasTxt}"\nيسعدنا مساعدتك!`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn bg-emerald-600 hover:bg-emerald-700 text-white btn-sm text-xs font-extrabold"
+                            >
+                              <I n="msg" s={14} /> الرد على العميل عبر واتساب
+                            </a>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await updateInquiry(q.id, { status: 'confirmed' });
+                                toast('تم تحديد الرسالة كمكتملة ✓');
+                              }}
+                              className="btn btn-g btn-sm text-xs font-bold"
+                            >
+                              <I n="check" s={13} /> إتمام / تم الرد
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
                     return (
-                <div key={q.id} className="glass rounded-2xl p-4">
-                  <div className="grid sm:grid-cols-[170px_1fr] gap-4">
-                    <ExamThumb q={q} onZoom={() => setModal({ t: 'zoom', q })} />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                        <div>
-                          <div className="font-extrabold">
-                            {q.cust} <span className="text-xs font-normal opacity-60 font-mono">{q.id}</span>
-                          </div>
-                          <div className="text-xs opacity-60" dir="ltr" style={{ textAlign: 'start' }}>
-                            {q.phone} · {q.time}
+                      <div key={q.id} className="glass rounded-2xl p-4">
+                        <div className="grid sm:grid-cols-[170px_1fr] gap-4">
+                          <ExamThumb q={q} onZoom={() => setModal({ t: 'zoom', q })} />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                              <div>
+                                <div className="font-extrabold">
+                                  {q.cust} <span className="text-xs font-normal opacity-60 font-mono">{q.id}</span>
+                                </div>
+                                <div className="text-xs opacity-60" dir="ltr" style={{ textAlign: 'start' }}>
+                                  {q.phone} · {q.time}
+                                </div>
+                              </div>
+                              {qBadge(q.status)}
+                            </div>
+                            <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 flex flex-wrap items-center gap-3 mb-2">
+                              <div className="grid-bg rounded-lg p-1.5 border border-[#E2E8F0] shrink-0">
+                                <MiniGlasses type={q.type} frame={q.frame} lens={q.lens} w={78} />
+                              </div>
+                              <div className="flex-1 min-w-[140px] text-sm">
+                                <div className="font-bold text-[#0F172A]">{q.frameName}</div>
+                                <div className="text-xs text-slate-600">
+                                  العدسة: {q.lensName}
+                                  {q.brandName !== '—' && ` · ${q.brandName}`}
+                                </div>
+                                <div className="text-xs text-slate-600">الإضافات: {q.extrasTxt}</div>
+                              </div>
+                              <div className="text-end shrink-0">
+                                <div className="text-[.7rem] text-slate-500">
+                                  {q.status === 'confirmed' ? 'السعر النهائي' : 'السعر المبدئي'}
+                                </div>
+                                <b className="text-[#D97706]">
+                                  <Egp v={q.final || q.price} />
+                                </b>
+                              </div>
+                            </div>
+                            {(q.notes || q.pd) && (
+                              <div className="text-xs text-slate-600 mb-2">
+                                {q.pd && <span className="badge b-info me-2">PD: {q.pd}</span>}
+                                {q.notes}
+                              </div>
+                            )}
+                            {q.alt && (
+                              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mb-2">
+                                تم اقتراح «{q.alt}» بدل «{q.altFrom}» — بانتظار رد العميل
+                              </div>
+                            )}
+                            <div className="flex flex-wrap gap-2">
+                              <button className="btn btn-p btn-sm" onClick={() => setModal({ t: 'confirmq', q })}>
+                                <I n="check" s={14} /> تأكيد الملاءمة وإرسال السعر النهائي عبر واتساب
+                              </button>
+                              {q.status === 'confirmed' && (
+                                <select
+                                  className="inp w-full sm:!w-auto !py-1.5 text-xs"
+                                  value={q.stage || 'review'}
+                                  onChange={async (e) => {
+                                    const v = e.target.value as OrderStage;
+                                    await updateInquiry(q.id, { stage: v });
+                                    toast('تم تحديث حالة الطلب للعميل ✓');
+                                  }}
+                                >
+                                  {STAGES.map((x) => (
+                                    <option key={x[0]} value={x[0]}>
+                                      {x[1]}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              {q.kind === 'rx' && rxEnabled && (
+                                <button className="btn btn-g btn-sm" onClick={() => setModal({ t: 'altq', q })}>
+                                  <I n="refresh" s={14} /> اقتراح عدسة بديلة
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
-                        {qBadge(q.status)}
                       </div>
-                      <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 flex flex-wrap items-center gap-3 mb-2">
-                        <div className="grid-bg rounded-lg p-1.5 border border-[#E2E8F0] shrink-0">
-                          <MiniGlasses type={q.type} frame={q.frame} lens={q.lens} w={78} />
-                        </div>
-                        <div className="flex-1 min-w-[140px] text-sm">
-                          <div className="font-bold text-[#0F172A]">{q.frameName}</div>
-                          <div className="text-xs text-slate-600">
-                            العدسة: {q.lensName}
-                            {q.brandName !== '—' && ` · ${q.brandName}`}
-                          </div>
-                          <div className="text-xs text-slate-600">الإضافات: {q.extrasTxt}</div>
-                        </div>
-                        <div className="text-end shrink-0">
-                          <div className="text-[.7rem] text-slate-500">
-                            {q.status === 'confirmed' ? 'السعر النهائي' : 'السعر المبدئي'}
-                          </div>
-                          <b className="text-[#D97706]">
-                            <Egp v={q.final || q.price} />
-                          </b>
-                        </div>
-                      </div>
-                      {(q.notes || q.pd) && (
-                        <div className="text-xs text-slate-600 mb-2">
-                          {q.pd && <span className="badge b-info me-2">PD: {q.pd}</span>}
-                          {q.notes}
-                        </div>
-                      )}
-                      {q.alt && (
-                        <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mb-2">
-                          تم اقتراح «{q.alt}» بدل «{q.altFrom}» — بانتظار رد العميل
-                        </div>
-                      )}
-                      <div className="flex flex-wrap gap-2">
-                        <button className="btn btn-p btn-sm" onClick={() => setModal({ t: 'confirmq', q })}>
-                          <I n="check" s={14} /> تأكيد الملاءمة وإرسال السعر النهائي عبر واتساب
-                        </button>
-                        {q.status === 'confirmed' && (
-                          <select
-                            className="inp w-full sm:!w-auto !py-1.5 text-xs"
-                            value={q.stage || 'review'}
-                            onChange={async (e) => {
-                              const v = e.target.value as OrderStage;
-                              await updateInquiry(q.id, { stage: v });
-                              toast('تم تحديث حالة الطلب للعميل ✓');
-                            }}
-                          >
-                            {STAGES.map((x) => (
-                              <option key={x[0]} value={x[0]}>
-                                {x[1]}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        {q.kind === 'rx' && rxEnabled && (
-                          <button className="btn btn-g btn-sm" onClick={() => setModal({ t: 'altq', q })}>
-                            <I n="refresh" s={14} /> اقتراح عدسة بديلة
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
                     );
                   })}
                   {!(pagedInq.length > 0 || debouncedCrmSearch ? pagedInq : shopInq).length && (
                     <ArabicEmptyState
                       title="لا توجد نتائج"
-                      subtitle="لا توجد طلبات واتساب أو كشوفات طبية مطابقة حالياً"
+                      subtitle="لا توجد طلبات واتساب أو رسائل عملاء مطابقة حالياً"
                     />
                   )}
                   <LoadMoreBar
@@ -3156,262 +3215,17 @@ export function MerchantPage() {
             </div>
           )}
 
-          {/* 2. CRM Customers Database & Smart Automatic Reminders */}
-          {crmView !== 'orders' && (
+          {/* 2. Customer Database View */}
+          {crmView === 'customers' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-extrabold text-sm sm:text-base text-[#0F172A]">
-                  قاعدة العملاء وتذكيرات المتابعة التلقائية ({shopCrm.length})
+                  قاعدة العملاء المسجلين ({shopCrm.length})
                 </h3>
                 <span className="badge b-info text-[0.68rem]">
-                  النظارات: 24 ساعة · 4 شهور · 12 شهر | العدسات اللاصقة: 3 شهور (أو 12 للسنوية)
+                  المسجلين عبر الطلبات أو الإدخال اليدوي أو مسح الدفتر
                 </span>
               </div>
-
-              {/* Highlighted Due-Today Customer Cards with 1-Click Customized WhatsApp Reminder */}
-              {dueTodayCustomers.length > 0 && (
-                <div className="rounded-2xl bg-amber-50/80 border-2 border-amber-300 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="font-extrabold text-sm text-amber-950 flex items-center gap-1.5">
-                      <span>🔔 عملاء مستحقون للتذكير اليوم ({dueTodayCustomers.length})</span>
-                    </h4>
-                    <span className="text-[0.7rem] font-bold text-amber-800">
-                      أرسل تذكير الواتساب فوراً بضغطة واحدة
-                    </span>
-                  </div>
-                  <div className="grid sm:grid-cols-2 gap-3">
-                    {dueTodayCustomers.map((c) => {
-                      const primaryType: ReminderTypeKey = c.eval.primaryType || 'review';
-                      const primaryMsg = encodeURIComponent(
-                        buildReminderWhatsAppMessage(c, activeShop, primaryType)
-                      );
-                      return (
-                        <div
-                          key={`due-${c.id}`}
-                          className="rounded-xl bg-white border border-amber-200 p-3 flex flex-col justify-between gap-2.5 shadow-xs"
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <b className="text-sm text-[#0F172A] truncate">{c.customerName}</b>
-                              <span className="badge b-warn text-[0.65rem] shrink-0">
-                                {c.eval.primaryBadgeLabel}
-                              </span>
-                            </div>
-                            <div className="text-xs text-slate-600 mt-1 flex flex-wrap gap-2">
-                              <span className="font-mono" dir="ltr">
-                                {c.phone}
-                              </span>
-                              <span>· {c.productName}</span>
-                            </div>
-                          </div>
-                          <a
-                            href={`https://wa.me/${waNum(c.phone)}?text=${primaryMsg}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={() => void markCrmRecallSent(c.id, primaryType)}
-                            className="btn bg-emerald-600 hover:bg-emerald-700 text-white btn-sm w-full text-xs font-extrabold"
-                          >
-                            إرسال تذكير واتساب بضغطة واحدة 💬
-                          </a>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Smart Paper Ledger Scanner + Review Cards */}
-              <div className="glass rounded-2xl p-4 space-y-3 border border-sky-200/80">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h4 className="font-extrabold text-sm text-[#0F172A]">
-                      ماسح الدفتر الورقي الذكي
-                    </h4>
-                    <p className="text-xs text-slate-500">
-                      صوّر صفحة من دفتر المحل أو الفواتير المكتوبة بخط اليد لاستخراج العملاء والموبايلات وتفعيل التذكير تلقائياً
-                    </p>
-                  </div>
-                  <label
-                    className={
-                      'btn btn-sm text-xs font-extrabold shrink-0 ' +
-                      (ledgerScanning
-                        ? 'bg-slate-200 text-slate-600 cursor-wait pointer-events-none'
-                        : 'bg-[#0284C7] hover:bg-[#0369A1] text-white cursor-pointer shadow-sm')
-                    }
-                  >
-                    <span>
-                      {ledgerScanning
-                        ? 'جاري قراءة الدفتر بالـ AI...'
-                        : '📸 صوّر دفتر المحل لإضافة العملاء تلقائياً'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      disabled={ledgerScanning}
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.target.value = '';
-                        if (f) void handleScanLedgerPhoto(f);
-                      }}
-                    />
-                  </label>
-                </div>
-
-                {scannedLedgerRows.length > 0 && (
-                  <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-[#0F172A]">
-                        مراجعة سريعة للعملاء المستخرجين ({scannedLedgerRows.length}):
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setScannedLedgerRows([])}
-                          className="btn btn-g btn-sm text-xs"
-                        >
-                          إلغاء
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingScannedRows}
-                          onClick={() => void handleSaveAllScannedCustomers()}
-                          className="btn bg-emerald-600 hover:bg-emerald-700 text-white btn-sm text-xs font-extrabold"
-                        >
-                          {savingScannedRows ? 'جاري الحفظ...' : 'حفظ الكل وتفعيل التذكير ✓'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid sm:grid-cols-2 gap-2.5">
-                      {scannedLedgerRows.map((row) => (
-                        <div
-                          key={row.localId}
-                          className="rounded-xl bg-white border border-slate-200 p-3 space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[0.68rem] font-extrabold text-[#0284C7]">عميل مستخرج</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setScannedLedgerRows((prev) => prev.filter((x) => x.localId !== row.localId))
-                              }
-                              className="text-xs text-rose-600 font-bold hover:underline cursor-pointer"
-                            >
-                              حذف ✕
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              className="inp text-xs !py-1.5"
-                              placeholder="الاسم"
-                              value={row.customerName}
-                              onChange={(e) =>
-                                setScannedLedgerRows((prev) =>
-                                  prev.map((x) =>
-                                    x.localId === row.localId ? { ...x, customerName: e.target.value } : x
-                                  )
-                                )
-                              }
-                            />
-                            <input
-                              className="inp text-xs !py-1.5"
-                              dir="ltr"
-                              placeholder="01xxxxxxxxx"
-                              value={row.phone}
-                              onChange={(e) =>
-                                setScannedLedgerRows((prev) =>
-                                  prev.map((x) =>
-                                    x.localId === row.localId ? { ...x, phone: e.target.value } : x
-                                  )
-                                )
-                              }
-                            />
-                            <input
-                              className="inp text-xs !py-1.5"
-                              placeholder="الموديل / العدسة"
-                              value={row.productName}
-                              onChange={(e) =>
-                                setScannedLedgerRows((prev) =>
-                                  prev.map((x) =>
-                                    x.localId === row.localId ? { ...x, productName: e.target.value } : x
-                                  )
-                                )
-                              }
-                            />
-                            <input
-                              type="date"
-                              dir="ltr"
-                              className="inp text-xs !py-1.5"
-                              value={row.orderDate}
-                              onChange={(e) =>
-                                setScannedLedgerRows((prev) =>
-                                  prev.map((x) =>
-                                    x.localId === row.localId ? { ...x, orderDate: e.target.value } : x
-                                  )
-                                )
-                              }
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <form onSubmit={handleAddCrm} className="glass rounded-2xl p-5 space-y-3">
-                <h4 className="font-bold text-sm text-[#0F172A]">إضافة عميل جديد يدوياً</h4>
-                <div className="grid sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-                  <input
-                    className="inp text-xs"
-                    placeholder="اسم العميل *"
-                    value={crmName}
-                    onChange={(e) => setCrmName(e.target.value)}
-                    required
-                  />
-                  <input
-                    className="inp text-xs"
-                    dir="ltr"
-                    placeholder="رقم الموبايل *"
-                    value={crmPhone}
-                    onChange={(e) => setCrmPhone(e.target.value)}
-                    required
-                  />
-                  <input
-                    className="inp text-xs"
-                    placeholder="الموديل / النظارة"
-                    value={crmProdName}
-                    onChange={(e) => setCrmProdName(e.target.value)}
-                  />
-                  <input
-                    className="inp text-xs"
-                    dir="ltr"
-                    placeholder="PD (اختياري)"
-                    value={crmPd}
-                    onChange={(e) => setCrmPd(e.target.value)}
-                  />
-                  <input
-                    className="inp text-xs"
-                    type="number"
-                    dir="ltr"
-                    placeholder="المبلغ المدفوع (ج.م)"
-                    value={crmPrice}
-                    onChange={(e) => setCrmPrice(e.target.value)}
-                  />
-                  <div className="flex gap-2">
-                    <input
-                      className="inp text-xs flex-1"
-                      placeholder="ملاحظات..."
-                      value={crmNotes}
-                      onChange={(e) => setCrmNotes(e.target.value)}
-                    />
-                    <button type="submit" className="btn btn-p btn-sm shrink-0">
-                      إضافة
-                    </button>
-                  </div>
-                </div>
-              </form>
 
               <div className="space-y-3">
                 {crmError ? (
@@ -3431,137 +3245,137 @@ export function MerchantPage() {
                         })
                       : dueCrmList
                     ).map((c) => {
-                  const ev = c.eval;
-                  const formattedDate = new Date(c.orderDate).toLocaleDateString('ar-EG');
-                  const reviewMsg = encodeURIComponent(
-                    buildReminderWhatsAppMessage(c, activeShop, 'review')
-                  );
-                  const maintMsg = encodeURIComponent(
-                    buildReminderWhatsAppMessage(c, activeShop, '6m')
-                  );
-                  const examMsg = encodeURIComponent(
-                    buildReminderWhatsAppMessage(c, activeShop, '12m')
-                  );
+                      const ev = c.eval;
+                      const formattedDate = new Date(c.orderDate).toLocaleDateString('ar-EG');
+                      const reviewMsg = encodeURIComponent(
+                        buildReminderWhatsAppMessage(c, activeShop, 'review')
+                      );
+                      const maintMsg = encodeURIComponent(
+                        buildReminderWhatsAppMessage(c, activeShop, '6m')
+                      );
+                      const examMsg = encodeURIComponent(
+                        buildReminderWhatsAppMessage(c, activeShop, '12m')
+                      );
 
-                  return (
-                    <div key={c.id} className="glass rounded-2xl p-4 space-y-3">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <b className="text-sm text-[#0F172A]">{c.customerName}</b>
-                            <span className="font-mono text-xs text-slate-500" dir="ltr">
-                              {c.phone}
-                            </span>
-                            <span className="badge b-info text-[0.65rem]">{formattedDate}</span>
-                            {ev.isContactLenses ? (
-                              <span className="badge b-acc text-[0.65rem]">
-                                {ev.isAnnualContactLenses ? 'عدسات سنوية (12ش)' : 'عدسات لاصقة (3ش)'}
-                              </span>
-                            ) : (
-                              <span className="badge b-info text-[0.65rem]">نظارة</span>
-                            )}
-                            {ev.dueReview24h && <span className="badge b-warn text-[0.65rem]">مستحق متابعة (24 ساعة)</span>}
-                            {ev.dueMaint4m && <span className="badge b-warn text-[0.65rem]">مستحق صيانة مجانية (4ش)</span>}
-                            {ev.dueExam12m && <span className="badge b-warn text-[0.65rem]">مستحق كشف نظر (12ش)</span>}
-                            {ev.dueLens3m && <span className="badge b-warn text-[0.65rem]">مستحق تجديد عدسات (3ش)</span>}
-                            {ev.dueLens12m && <span className="badge b-warn text-[0.65rem]">مستحق تجديد عدسات سنوية</span>}
-                          </div>
+                      return (
+                        <div key={c.id} className="glass rounded-2xl p-4 space-y-3">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <b className="text-sm text-[#0F172A]">{c.customerName}</b>
+                                <span className="font-mono text-xs text-slate-500" dir="ltr">
+                                  {c.phone}
+                                </span>
+                                <span className="badge b-info text-[0.65rem]">{formattedDate}</span>
+                                {ev.isContactLenses ? (
+                                  <span className="badge b-acc text-[0.65rem]">
+                                    {ev.isAnnualContactLenses ? 'عدسات سنوية (12ش)' : 'عدسات لاصقة (3ش)'}
+                                  </span>
+                                ) : (
+                                  <span className="badge b-info text-[0.65rem]">نظارة</span>
+                                )}
+                                {ev.dueReview24h && <span className="badge b-warn text-[0.65rem]">مستحق متابعة (24 ساعة)</span>}
+                                {ev.dueMaint4m && <span className="badge b-warn text-[0.65rem]">مستحق صيانة مجانية (4ش)</span>}
+                                {ev.dueExam12m && <span className="badge b-warn text-[0.65rem]">مستحق كشف نظر (12ش)</span>}
+                                {ev.dueLens3m && <span className="badge b-warn text-[0.65rem]">مستحق تجديد عدسات (3ش)</span>}
+                                {ev.dueLens12m && <span className="badge b-warn text-[0.65rem]">مستحق تجديد عدسات سنوية</span>}
+                              </div>
 
-                          <div className="text-xs text-slate-700 flex flex-wrap items-center gap-2">
-                            <span>
-                              <b>الموديل:</b> {c.productName}
-                            </span>
-                            {c.lensSummary && (
-                              <span>
-                                · <b>العدسة:</b> {c.lensSummary}
-                              </span>
-                            )}
-                            {c.pd && <span className="font-mono">· PD {c.pd}</span>}
-                            {typeof c.pricePaid === 'number' && c.pricePaid > 0 && (
-                              <span className="font-extrabold text-[#D97706]">· المدفوع: {fmt(c.pricePaid)} ج.م</span>
-                            )}
-                          </div>
+                              <div className="text-xs text-slate-700 flex flex-wrap items-center gap-2">
+                                <span>
+                                  <b>الموديل:</b> {c.productName}
+                                </span>
+                                {c.lensSummary && (
+                                  <span>
+                                    · <b>العدسة:</b> {c.lensSummary}
+                                  </span>
+                                )}
+                                {c.pd && <span className="font-mono">· PD {c.pd}</span>}
+                                {typeof c.pricePaid === 'number' && c.pricePaid > 0 && (
+                                  <span className="font-extrabold text-[#D97706]">· المدفوع: {fmt(c.pricePaid)} ج.م</span>
+                                )}
+                              </div>
 
-                          {c.notes && <div className="text-xs text-slate-500">ملاحظات: {c.notes}</div>}
+                              {c.notes && <div className="text-xs text-slate-500">ملاحظات: {c.notes}</div>}
 
-                          {typeof c.rating === 'number' && c.rating > 0 && (
-                            <div className="mt-1 inline-flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs">
-                              <span className="text-amber-500 font-bold">{'★'.repeat(c.rating)}</span>
-                              {c.reviewComment && <span className="text-slate-700">«{c.reviewComment}»</span>}
+                              {typeof c.rating === 'number' && c.rating > 0 && (
+                                <div className="mt-1 inline-flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs">
+                                  <span className="text-amber-500 font-bold">{'★'.repeat(c.rating)}</span>
+                                  {c.reviewComment && <span className="text-slate-700">«{c.reviewComment}»</span>}
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {c.recallReviewSentAt && <span className="badge b-ok text-[0.65rem]">أُرسل متابعة ✓</span>}
-                          {c.recall6mSentAt && (
-                            <span className="badge b-ok text-[0.65rem]">
-                              {ev.isContactLenses ? 'أُرسل تجديد عدسات ✓' : 'أُرسل صيانة ✓'}
-                            </span>
-                          )}
-                          {c.recall12mSentAt && (
-                            <span className="badge b-ok text-[0.65rem]">
-                              {ev.isContactLenses ? 'أُرسل تجديد سنوي ✓' : 'أُرسل فحص ✓'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {c.recallReviewSentAt && <span className="badge b-ok text-[0.65rem]">أُرسل متابعة ✓</span>}
+                              {c.recall6mSentAt && (
+                                <span className="badge b-ok text-[0.65rem]">
+                                  {ev.isContactLenses ? 'أُرسل تجديد عدسات ✓' : 'أُرسل صيانة ✓'}
+                                </span>
+                              )}
+                              {c.recall12mSentAt && (
+                                <span className="badge b-ok text-[0.65rem]">
+                                  {ev.isContactLenses ? 'أُرسل تجديد سنوي ✓' : 'أُرسل فحص ✓'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
 
-                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                        {ev.isContactLenses ? (
-                          <a
-                            href={`https://wa.me/${waNum(c.phone)}?text=${ev.isAnnualContactLenses ? examMsg : maintMsg}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className={
-                              'btn btn-sm text-xs ' +
-                              (ev.dueLens3m || ev.dueLens12m ? 'btn-p' : 'btn-g')
-                            }
-                            onClick={() =>
-                              markCrmRecallSent(c.id, ev.isAnnualContactLenses ? '12m' : '6m')
-                            }
-                          >
-                            <I n="msg" s={13} />{' '}
-                            {ev.isAnnualContactLenses ? 'تذكير تجديد سنوي (12ش)' : 'تذكير تجديد العدسات (3ش)'}
-                          </a>
-                        ) : (
-                          <>
-                            <a
-                              href={`https://wa.me/${waNum(c.phone)}?text=${reviewMsg}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className={
-                                'btn btn-sm text-xs ' +
-                                (ev.dueReview24h ? 'bg-[#D97706] hover:bg-[#B45309] text-white' : 'btn-g')
-                              }
-                              onClick={() => markCrmRecallSent(c.id, 'review')}
-                            >
-                              <I n="msg" s={13} /> متابعة وتقييم (24 ساعة) ⭐
-                            </a>
-                            <a
-                              href={`https://wa.me/${waNum(c.phone)}?text=${maintMsg}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className={'btn btn-sm text-xs ' + (ev.dueMaint4m ? 'btn-p' : 'btn-g')}
-                              onClick={() => markCrmRecallSent(c.id, '6m')}
-                            >
-                              <I n="msg" s={13} /> صيانة مجانية (4 شهور)
-                            </a>
-                            <a
-                              href={`https://wa.me/${waNum(c.phone)}?text=${examMsg}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className={'btn btn-sm text-xs ' + (ev.dueExam12m ? 'btn-p' : 'btn-g')}
-                              onClick={() => markCrmRecallSent(c.id, '12m')}
-                            >
-                              <I n="msg" s={13} /> كشف نظر سنوي (12 شهر)
-                            </a>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                            {ev.isContactLenses ? (
+                              <a
+                                href={`https://wa.me/${waNum(c.phone)}?text=${ev.isAnnualContactLenses ? examMsg : maintMsg}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={
+                                  'btn btn-sm text-xs ' +
+                                  (ev.dueLens3m || ev.dueLens12m ? 'btn-p' : 'btn-g')
+                                }
+                                onClick={() =>
+                                  markCrmRecallSent(c.id, ev.isAnnualContactLenses ? '12m' : '6m')
+                                }
+                              >
+                                <I n="msg" s={13} />{' '}
+                                {ev.isAnnualContactLenses ? 'تذكير تجديد سنوي (12ش)' : 'تذكير تجديد العدسات (3ش)'}
+                              </a>
+                            ) : (
+                              <>
+                                <a
+                                  href={`https://wa.me/${waNum(c.phone)}?text=${reviewMsg}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className={
+                                    'btn btn-sm text-xs ' +
+                                    (ev.dueReview24h ? 'bg-[#D97706] hover:bg-[#B45309] text-white' : 'btn-g')
+                                  }
+                                  onClick={() => markCrmRecallSent(c.id, 'review')}
+                                >
+                                  <I n="msg" s={13} /> متابعة وتقييم (24 ساعة) ⭐
+                                </a>
+                                <a
+                                  href={`https://wa.me/${waNum(c.phone)}?text=${maintMsg}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className={'btn btn-sm text-xs ' + (ev.dueMaint4m ? 'btn-p' : 'btn-g')}
+                                  onClick={() => markCrmRecallSent(c.id, '6m')}
+                                >
+                                  <I n="msg" s={13} /> صيانة مجانية (4 شهور)
+                                </a>
+                                <a
+                                  href={`https://wa.me/${waNum(c.phone)}?text=${examMsg}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className={'btn btn-sm text-xs ' + (ev.dueExam12m ? 'btn-p' : 'btn-g')}
+                                  onClick={() => markCrmRecallSent(c.id, '12m')}
+                                >
+                                  <I n="msg" s={13} /> كشف نظر سنوي (12 شهر)
+                                </a>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                     {!(pagedCrm.length > 0 || debouncedCrmSearch ? pagedCrm : dueCrmList).length && (
                       <ArabicEmptyState
                         title="لا توجد نتائج"
@@ -3580,6 +3394,333 @@ export function MerchantPage() {
                 )}
               </div>
             </div>
+          )}
+
+          {/* 3. Today's Due Reminders View */}
+          {crmView === 'reminders' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-extrabold text-sm sm:text-base text-[#0F172A] flex items-center gap-2">
+                  <span>🔔 تذكيرات اليوم المستحقة ({dueTodayCustomers.length})</span>
+                </h3>
+                <span className="text-xs text-slate-500">
+                  تظهر هنا تلقائياً كل العملاء المستحقين للمتابعة أو الصيانة أو الفحص اليوم
+                </span>
+              </div>
+
+              {dueTodayCustomers.length > 0 ? (
+                <div className="grid sm:grid-cols-2 gap-3.5">
+                  {dueTodayCustomers.map((c) => {
+                    const primaryType: ReminderTypeKey = c.eval.primaryType || 'review';
+                    const primaryMsg = encodeURIComponent(
+                      buildReminderWhatsAppMessage(c, activeShop, primaryType)
+                    );
+                    return (
+                      <div
+                        key={`due-${c.id}`}
+                        className="rounded-2xl bg-white border-2 border-amber-200 p-4 flex flex-col justify-between gap-3 shadow-xs"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <b className="text-sm sm:text-base text-[#0F172A] truncate">{c.customerName}</b>
+                            <span className="badge b-warn text-xs shrink-0 font-extrabold">
+                              {c.eval.primaryBadgeLabel}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 mt-1.5 flex flex-wrap gap-2">
+                            <span className="font-mono font-bold" dir="ltr">
+                              {c.phone}
+                            </span>
+                            <span>· {c.productName}</span>
+                            {c.lensSummary && <span>· {c.lensSummary}</span>}
+                          </div>
+                        </div>
+                        <a
+                          href={`https://wa.me/${waNum(c.phone)}?text=${primaryMsg}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => void markCrmRecallSent(c.id, primaryType)}
+                          className="btn bg-emerald-600 hover:bg-emerald-700 text-white btn-sm w-full text-xs font-extrabold !py-2.5"
+                        >
+                          إرسال تذكير واتساب الآن 💬
+                        </a>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-8 text-center text-sm text-slate-600 space-y-1">
+                  <div className="text-2xl mb-1">🎉</div>
+                  <div className="font-extrabold text-[#0F172A]">لا توجد تذكيرات مستحقة اليوم</div>
+                  <div className="text-xs text-slate-500">
+                    تم إرسال كافة التذكيرات أو لا توجد مواعيد مستحقة لتاريخ اليوم
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Modal 1: Smart Paper Ledger Scanner */}
+          {ledgerModalOpen && (
+            <Modal
+              title="📸 ماسح الدفتر الورقي الذكي بالـ AI"
+              onClose={() => setLedgerModalOpen(false)}
+              w="max-w-2xl"
+            >
+              <div className="space-y-4">
+                <p className="text-xs text-slate-600 leading-6">
+                  صوّر صفحة من دفتر المحل أو فواتير البيع المكتوبة بخط اليد. سيقوم الذكاء الاصطناعي باستخراج أسماء العملاء، أرقام الموبايل، والموديل، وإضافتهم فوراً مع تفعيل تذكيرات المتابعة والصيانة التلقائية.
+                </p>
+
+                <div className="flex justify-center p-4 border-2 border-dashed border-sky-300 rounded-2xl bg-sky-50/50">
+                  <label
+                    className={
+                      'btn text-xs sm:text-sm font-extrabold ' +
+                      (ledgerScanning
+                        ? 'bg-slate-200 text-slate-600 cursor-wait pointer-events-none'
+                        : 'bg-[#0284C7] hover:bg-[#0369A1] text-white cursor-pointer shadow-sm')
+                    }
+                  >
+                    <span>
+                      {ledgerScanning
+                        ? 'جاري قراءة وتحليل الدفتر بالـ AI...'
+                        : '📸 اختر أو صوّر صفحة الدفتر الورقي'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={ledgerScanning}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleScanLedgerPhoto(f);
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {scannedLedgerRows.length > 0 && (
+                  <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[#0F172A]">
+                        العملاء المستخرجون ({scannedLedgerRows.length}):
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setScannedLedgerRows([])}
+                          className="btn btn-g btn-sm text-xs"
+                        >
+                          إلغاء
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingScannedRows}
+                          onClick={async () => {
+                            await handleSaveAllScannedCustomers();
+                            setLedgerModalOpen(false);
+                          }}
+                          className="btn bg-emerald-600 hover:bg-emerald-700 text-white btn-sm text-xs font-extrabold"
+                        >
+                          {savingScannedRows ? 'جاري الحفظ...' : 'حفظ الكل وتفعيل التذكير ✓'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-2.5 max-h-[50dvh] overflow-y-auto p-1">
+                      {scannedLedgerRows.map((row) => (
+                        <div
+                          key={row.localId}
+                          className="rounded-xl bg-white border border-slate-200 p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[0.68rem] font-extrabold text-[#0284C7]">عميل مستخرج</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setScannedLedgerRows((prev) => prev.filter((x) => x.localId !== row.localId))
+                              }
+                              className="text-xs text-rose-600 font-bold hover:underline cursor-pointer"
+                            >
+                              حذف ✕
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              className="inp text-xs !py-1"
+                              placeholder="الاسم"
+                              value={row.customerName}
+                              onChange={(e) =>
+                                setScannedLedgerRows((prev) =>
+                                  prev.map((x) =>
+                                    x.localId === row.localId ? { ...x, customerName: e.target.value } : x
+                                  )
+                                )
+                              }
+                            />
+                            <input
+                              className="inp text-xs !py-1"
+                              dir="ltr"
+                              placeholder="01xxxxxxxxx"
+                              value={row.phone}
+                              onChange={(e) =>
+                                setScannedLedgerRows((prev) =>
+                                  prev.map((x) =>
+                                    x.localId === row.localId ? { ...x, phone: e.target.value } : x
+                                  )
+                                )
+                              }
+                            />
+                            <input
+                              className="inp text-xs !py-1"
+                              placeholder="الموديل / النظارة"
+                              value={row.productName}
+                              onChange={(e) =>
+                                setScannedLedgerRows((prev) =>
+                                  prev.map((x) =>
+                                    x.localId === row.localId ? { ...x, productName: e.target.value } : x
+                                  )
+                                )
+                              }
+                            />
+                            <input
+                              type="date"
+                              dir="ltr"
+                              className="inp text-xs !py-1"
+                              value={row.orderDate}
+                              onChange={(e) =>
+                                setScannedLedgerRows((prev) =>
+                                  prev.map((x) =>
+                                    x.localId === row.localId ? { ...x, orderDate: e.target.value } : x
+                                  )
+                                )
+                              }
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </Modal>
+          )}
+
+          {/* Modal 2: Add Customer Manually */}
+          {manualCustModalOpen && (
+            <Modal
+              title="إضافة عميل جديد يدوياً"
+              onClose={() => setManualCustModalOpen(false)}
+              w="max-w-lg"
+            >
+              <form
+                onSubmit={async (e) => {
+                  await handleAddCrm(e);
+                  setManualCustModalOpen(false);
+                }}
+                className="space-y-3"
+              >
+                <div>
+                  <label className="text-xs font-bold text-slate-700">اسم العميل *</label>
+                  <input
+                    className="inp mt-1 text-xs"
+                    placeholder="مثال: أحمد محمود"
+                    value={crmName}
+                    onChange={(e) => setCrmName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-xs font-bold text-slate-700">رقم الموبايل *</label>
+                    <input
+                      className="inp mt-1 text-xs"
+                      dir="ltr"
+                      placeholder="010xxxxxxxxx"
+                      value={crmPhone}
+                      onChange={(e) => setCrmPhone(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-slate-700">الموديل / النظارة</label>
+                    <input
+                      className="inp mt-1 text-xs"
+                      placeholder="مثال: ريبان أسود"
+                      value={crmProdName}
+                      onChange={(e) => setCrmProdName(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-xs font-bold text-slate-700">PD المسافة بين البؤبؤين (اختياري)</label>
+                    <input
+                      className="inp mt-1 text-xs"
+                      dir="ltr"
+                      placeholder="مثال: 63"
+                      value={crmPd}
+                      onChange={(e) => setCrmPd(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-slate-700">المبلغ المدفوع (ج.م)</label>
+                    <input
+                      className="inp mt-1 text-xs"
+                      type="number"
+                      dir="ltr"
+                      placeholder="مثال: 1250"
+                      value={crmPrice}
+                      onChange={(e) => setCrmPrice(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700">ملاحظات أو نوع العدسة</label>
+                  <textarea
+                    rows={2}
+                    className="inp mt-1 text-xs"
+                    placeholder="أي ملاحظات خاصة بالكشف أو العدسات..."
+                    value={crmNotes}
+                    onChange={(e) => setCrmNotes(e.target.value)}
+                  />
+                </div>
+                <button type="submit" className="btn btn-p w-full !py-3 font-extrabold text-sm">
+                  حفظ العميل وتفعيل التذكير التلقائي ✓
+                </button>
+              </form>
+            </Modal>
+          )}
+
+          {/* Modal 3: Reminder Schedule Info */}
+          {reminderInfoModalOpen && (
+            <Modal
+              title="جدول مواعيد التذكيرات التلقائية ℹ️"
+              onClose={() => setReminderInfoModalOpen(false)}
+              w="max-w-md"
+            >
+              <div className="space-y-3.5 text-xs sm:text-sm text-slate-700 leading-6">
+                <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-[#0284C7] font-bold">
+                  النظام يتابع عملاء محلك تلقائياً لزيادة الولاء والمبيعات المتكررة بدون أي مجهود:
+                </div>
+                <div className="space-y-1.5">
+                  <div className="font-extrabold text-[#0F172A]">👓 نظارات النظر والشمس:</div>
+                  <ul className="list-disc list-inside space-y-1 ps-2 text-slate-600">
+                    <li><b>بعد 24 ساعة:</b> متابعة الاستلام ورضا العميل وطلب تقييم ⭐</li>
+                    <li><b>بعد 4 شهور:</b> دعوة لصيانة مجانية وضبط المسامير وتنظيف العدسات 🔧</li>
+                    <li><b>بعد 12 شهر:</b> تذكير بفحص النظر السنوي وتجديد الكشف 🩺</li>
+                  </ul>
+                </div>
+                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                  <div className="font-extrabold text-[#0F172A]">💧 العدسات اللاصقة:</div>
+                  <ul className="list-disc list-inside space-y-1 ps-2 text-slate-600">
+                    <li><b>بعد 3 شهور:</b> تذكير بتجديد عبوة العدسات الشهرية أو الربع سنوية 💧</li>
+                    <li><b>بعد 12 شهر:</b> تذكير بتجديد العدسات السنوية وفحص القرنية 👁️</li>
+                  </ul>
+                </div>
+              </div>
+            </Modal>
           )}
         </>
       )}
@@ -3617,8 +3758,8 @@ export function MerchantPage() {
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-center gap-4 rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-4 text-center sm:text-start">
-                  <div ref={qrWrapRef} className="shrink-0">
-                    <QR seed={activeShop.slug} />
+                  <div ref={qrWrapRef} className="shrink-0 p-1.5 bg-white rounded-xl border border-slate-200">
+                    <QR seed={activeShop.slug} size={105} />
                   </div>
                   <div className="min-w-0 space-y-2">
                     <div className="font-extrabold text-[#0F172A] text-sm">بوستر QR دعائي للطباعة (A5)</div>
@@ -3660,7 +3801,7 @@ export function MerchantPage() {
                   <div className="mt-1 flex items-center gap-2 flex-wrap">
                     <span className="badge b-info text-xs font-extrabold">
                       {isDemoAdmin ? (
-                        'متجر تجريبي مفعل دائمًا'
+                        'متجر مفعّل دائمًا'
                       ) : (
                         <>
                           متبقي في اشتراكك: <span dir="ltr">{trialDaysLeft}</span> يوماً
@@ -3671,7 +3812,7 @@ export function MerchantPage() {
                       {isDemoAdmin
                         ? 'وضع معاينة الإدارة العليا'
                         : activeShop.status === 'trial'
-                        ? 'فترة تجريبية مجانية'
+                        ? 'فترة تجربة مجانية (14 يوماً)'
                         : activeShop.status === 'pending'
                         ? 'بانتظار تأكيد الإدارة'
                         : activeShop.status === 'paused'
@@ -3704,7 +3845,7 @@ export function MerchantPage() {
               </div>
             </div>
 
-            <div className="grid sm:grid-cols-3 gap-3 text-xs sm:text-sm">
+            <div className="grid sm:grid-cols-2 gap-3 text-xs sm:text-sm">
               <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 flex items-center justify-between">
                 <span className="text-slate-600 font-bold">سعة المتجر</span>
                 <b className="tabular-nums text-[#0F172A]" dir="ltr">
@@ -3716,12 +3857,6 @@ export function MerchantPage() {
                 <b className="tabular-nums text-[#0284C7]" dir="ltr">
                   {creditsRemaining} / {creditsCap}
                 </b>
-              </div>
-              <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 flex items-center justify-between">
-                <span className="text-slate-600 font-bold">مسطرة PD بالكاميرا</span>
-                <span className={planCaps.cameraPdRulerEnabled ? 'badge b-ok' : 'badge b-warn'}>
-                  {planCaps.cameraPdRulerEnabled ? 'مفعّلة ✓' : 'في الاحترافية'}
-                </span>
               </div>
             </div>
           </div>
@@ -3915,9 +4050,9 @@ export function MerchantPage() {
             <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-extrabold text-[#0F172A]">شريط ساعات العمل والاتصال السريع</div>
+                  <div className="text-xs font-extrabold text-[#0F172A]">تحديد مواعيد العمل الرسمية</div>
                   <div className="text-[0.68rem] text-slate-500">
-                    يظهر للعملاء حالة المحل (مفتوح الآن / مغلق الآن) مع أزرار واتساب واتصال
+                    تحديد ساعات العمل الرسمية وظهور حالة المحل للعملاء (مفتوح الآن / مغلق الآن)
                   </div>
                 </div>
                 <Switch
@@ -4000,9 +4135,9 @@ export function MerchantPage() {
               {/* Reminder-Only Mobile Notifications Toggle */}
               <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-extrabold text-[#0F172A]">🔔 إشعارات مواعيد التذكير</div>
+                  <div className="text-xs font-extrabold text-[#0F172A]">🔔 تذكيرات المتابعة التلقائية للعملاء</div>
                   <div className="text-[0.68rem] text-slate-500">
-                    تنبيه على الموبايل لمواعيد تذكير العملاء المستحقة اليوم فقط (صيانة / فحص / عدسات)
+                    تفعيل التذكيرات التلقائية للعملاء (متابعة 24 ساعة · صيانة 4 شهور · فحص وتجديد سنوي)
                   </div>
                 </div>
                 <Switch

@@ -2560,34 +2560,6 @@ export function BulkFrameUploader({
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      {isReady && (
-                        <>
-                          <label
-                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[0.66rem] font-bold cursor-pointer"
-                            title="إرفاق مجسم 3D اختياري بصيغة .glb"
-                          >
-                            {it.glbFile ? 'تغيير .glb' : '+ .glb'}
-                            <input
-                              type="file"
-                              accept=".glb,.gltf"
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                e.target.value = '';
-                                if (f) void handleAttachGlb(it.localId, f);
-                              }}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            title="معاينة التثبيت على الوجه"
-                            onClick={() => setInspectItem(it)}
-                            className="w-7 h-7 rounded-lg bg-[#0F172A] text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer"
-                          >
-                            <I n="eye" s={13} />
-                          </button>
-                        </>
-                      )}
                       <button
                         type="button"
                         title="إزالة"
@@ -2742,86 +2714,95 @@ export function BulkFrameUploader({
                     />
                   </div>
 
-                  {/* Explicit Approve ("اعتماد") & Retry ("إعادة المعالجة") Controls */}
+                  {/* Explicit Approve Button */}
                   {!isEnhancing && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={!isReady || it.approved}
-                        onClick={() => void handleApproveCard(it.localId)}
-                        className={
-                          'py-2 px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition ' +
-                          (it.approved
-                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 cursor-default'
-                            : 'bg-[#D97706] hover:bg-[#B45309] text-white cursor-pointer disabled:opacity-45')
-                        }
-                      >
-                        <I n="check" s={14} /> {it.approved ? 'تم الاعتماد ✓' : 'اعتماد ✓'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleRetryCard(it.localId)}
-                        className="py-2 px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <I n="refresh" s={14} /> إعادة المعالجة
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      disabled={!isReady || it.approved}
+                      onClick={() => void handleApproveCard(it.localId)}
+                      className={
+                        'w-full py-2 px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition ' +
+                        (it.approved
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 cursor-default'
+                          : 'bg-[#D97706] hover:bg-[#B45309] text-white cursor-pointer disabled:opacity-45')
+                      }
+                    >
+                      <I n="check" s={14} /> {it.approved ? 'تم الاعتماد ✓' : 'اعتماد ونشر ✓'}
+                    </button>
                   )}
 
-                  {/* Frame Specs & Fit Preview */}
-                  {isReady && activeTryOnPreview && (
-                    <div className="space-y-2 border-t border-slate-100 pt-2">
-                      <div className="grid grid-cols-2 gap-1.5 text-[0.68rem]">
-                        <div className="flex items-center justify-between bg-[#F8F9FA] border border-[#E2E8F0] rounded-lg px-2 py-1">
-                          <span className="text-slate-600">العرض (mm)</span>
+                  {/* 3 Editable Optical Dimension Fields (lensWidthMm, bridgeWidthMm, templeLengthMm) */}
+                  {isReady && (
+                    <div className="space-y-1.5 border-t border-slate-100 pt-2">
+                      <div className="text-[0.68rem] font-bold text-slate-600">الأبعاد البصرية (mm):</div>
+                      <div className="grid grid-cols-3 gap-1.5 text-[0.68rem]">
+                        <div>
+                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">عرض العدسة</label>
                           <input
                             type="number"
-                            min="100"
+                            min="35"
+                            max="70"
+                            dir="ltr"
+                            className="w-full bg-[#F8F9FA] border border-[#E2E8F0] rounded-lg px-1.5 py-1 font-mono font-bold text-slate-950 text-center text-xs"
+                            value={it.lensWidthMm || 52}
+                            onChange={(e) => {
+                              const lens = Number(e.target.value) || 52;
+                              const bridge = it.bridgeWidthMm || 18;
+                              const temple = it.templeLengthMm || 140;
+                              const total = 2 * lens + bridge + 10;
+                              updateCard(it.localId, {
+                                lensWidthMm: lens,
+                                totalFrameWidthMm: total,
+                                frameWidthMm: total,
+                                opticalDimensions: `${lens}-${bridge}-${temple}`,
+                              });
+                            }}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">الجسر</label>
+                          <input
+                            type="number"
+                            min="10"
+                            max="30"
+                            dir="ltr"
+                            className="w-full bg-[#F8F9FA] border border-[#E2E8F0] rounded-lg px-1.5 py-1 font-mono font-bold text-slate-950 text-center text-xs"
+                            value={it.bridgeWidthMm || 18}
+                            onChange={(e) => {
+                              const lens = it.lensWidthMm || 52;
+                              const bridge = Number(e.target.value) || 18;
+                              const temple = it.templeLengthMm || 140;
+                              const total = 2 * lens + bridge + 10;
+                              updateCard(it.localId, {
+                                bridgeWidthMm: bridge,
+                                totalFrameWidthMm: total,
+                                frameWidthMm: total,
+                                opticalDimensions: `${lens}-${bridge}-${temple}`,
+                              });
+                            }}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">الذراع</label>
+                          <input
+                            type="number"
+                            min="110"
                             max="165"
                             dir="ltr"
-                            className="w-12 bg-transparent font-mono font-bold text-slate-900 text-center"
-                            value={it.frameWidthMm}
-                            onChange={(e) =>
+                            className="w-full bg-[#F8F9FA] border border-[#E2E8F0] rounded-lg px-1.5 py-1 font-mono font-bold text-slate-950 text-center text-xs"
+                            value={it.templeLengthMm || 140}
+                            onChange={(e) => {
+                              const lens = it.lensWidthMm || 52;
+                              const bridge = it.bridgeWidthMm || 18;
+                              const temple = Number(e.target.value) || 140;
                               updateCard(it.localId, {
-                                frameWidthMm: Math.max(100, Math.min(165, Number(e.target.value) || 136)),
-                              })
-                            }
+                                templeLengthMm: temple,
+                                opticalDimensions: `${lens}-${bridge}-${temple}`,
+                              });
+                            }}
                           />
                         </div>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          className="bg-[#F8F9FA] border border-[#E2E8F0] rounded-lg px-2 py-1 font-mono text-slate-900"
-                          value={it.opticalDimensions}
-                          onChange={(e) => updateCard(it.localId, { opticalDimensions: e.target.value })}
-                          placeholder="52-18-140"
-                        />
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => updateCard(it.localId, { showFacePreview: !it.showFacePreview })}
-                        className="w-full py-1.5 px-2.5 rounded-lg bg-[#F8F9FA] hover:bg-slate-100 border border-[#E2E8F0] text-slate-800 text-[0.68rem] font-bold flex items-center justify-between cursor-pointer"
-                      >
-                        <span>معاينة وملاءمة التثبيت على الوجه</span>
-                        <span className="text-[#0284C7]">{it.showFacePreview ? 'إخفاء' : 'عرض'}</span>
-                      </button>
-
-                      {it.showFacePreview && (
-                        <div className="bg-slate-900 text-white rounded-xl p-2">
-                          <FrameFitPreview
-                            cutoutUrl={activeTryOnPreview}
-                            storeFrontUrl={activeFrontPreview}
-                            type={it.type}
-                            fitScale={it.fitScale}
-                            eyeLineOffset={it.eyeLineOffset}
-                            compact
-                            onChangeFitScale={(v) => updateCard(it.localId, { fitScale: v })}
-                            onChangeEyeLineOffset={(v) => updateCard(it.localId, { eyeLineOffset: v })}
-                          />
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>

@@ -278,15 +278,7 @@ export function LandingPage() {
           </p>
 
           <div className="flex flex-wrap items-center gap-3">
-            {isMerchantLoggedIn ? (
-              <button
-                type="button"
-                className="btn !bg-[#D97706] hover:!bg-[#B45309] !text-white !py-3.5 !px-6 !text-sm sm:!text-base shadow-md"
-                onClick={() => navigate(`/shop/${demoSlug}`)}
-              >
-                <I n="camera" s={18} /> معاينة متجر تجريبي
-              </button>
-            ) : (
+            {!isMerchantLoggedIn && (
               <button
                 type="button"
                 className="btn !bg-[#D97706] hover:!bg-[#B45309] !text-white !py-3.5 !px-6 !text-sm sm:!text-base shadow-md"
@@ -309,15 +301,6 @@ export function LandingPage() {
                 onClick={() => navigate('/stores')}
               >
                 <I n="map" s={18} /> دليل المحلات المعتمدة ⭐
-              </button>
-            )}
-            {!isMerchantLoggedIn && (
-              <button
-                type="button"
-                className="btn btn-g !py-3.5 !px-4 !text-sm"
-                onClick={() => navigate(`/shop/${demoSlug}`)}
-              >
-                <I n="camera" s={16} /> معاينة متجر تجريبي
               </button>
             )}
           </div>

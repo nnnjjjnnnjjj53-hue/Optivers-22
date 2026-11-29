@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { PageSuspendFallback } from './components/AsyncStateViews';
 import { Modals } from './components/Modals';
 import { OfflineIndicator } from './components/PWAInstallPrompt';
+import { PendingMerchantGate } from './components/PendingMerchantGate';
 import { LandingPage } from './pages/LandingPage';
 import { OptiVerseProvider, useOptiVerse } from './services/optiverseStore';
 
@@ -110,7 +111,7 @@ function AdminFloatingReturnBar() {
 }
 
 function RouterView() {
-  const { route } = useOptiVerse();
+  const { route, authLoading, session, adminPreviewShopId, userMerchantShop } = useOptiVerse();
   const [rawPath, rawSearch] = (route || '/').split('?');
   const path = rawPath || '/';
   const searchParams = new URLSearchParams(
@@ -120,7 +121,18 @@ function RouterView() {
   const frameQueryParam = searchParams.get('frame')?.trim() || searchParams.get('product')?.trim() || undefined;
   const frameQueryId = frameQueryParam || searchParams.get('f')?.trim() || undefined;
 
+  const isPendingMerchant = Boolean(
+    !authLoading &&
+      session &&
+      session.role === 'merchant' &&
+      !adminPreviewShopId &&
+      userMerchantShop &&
+      !userMerchantShop.isDemoAdminStore &&
+      userMerchantShop.status === 'pending'
+  );
+
   if ((path === '/' || path === '') && shopQuerySlug) {
+    if (isPendingMerchant) return <PendingMerchantGate shopName={userMerchantShop?.name} />;
     return <StorefrontPage slug={shopQuerySlug} initialFrameId={frameQueryId} />;
   }
 
@@ -134,6 +146,7 @@ function RouterView() {
     return <AdminPage />;
   }
   if (path === '/merchant' || path.startsWith('/merchant/')) {
+    if (isPendingMerchant) return <PendingMerchantGate shopName={userMerchantShop?.name} />;
     return <MerchantPage />;
   }
   if (path === '/privacy' || path === '/privacy/') {
@@ -141,6 +154,10 @@ function RouterView() {
   }
   if (path === '/terms' || path === '/terms/') {
     return <TermsOfServicePage />;
+  }
+
+  if (isPendingMerchant) {
+    return <PendingMerchantGate shopName={userMerchantShop?.name} />;
   }
 
   // Support clean SaaS routes: /s/[slug], /s/[slug]/f/[frameId], /s/[slug]/p/[frameId], and ?frame=[frameId]

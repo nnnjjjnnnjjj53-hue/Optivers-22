@@ -292,7 +292,7 @@ export interface ProtectionExtra {
 export interface Inquiry {
   id: string;
   shopId: string;
-  kind: 'rx' | 'order';
+  kind: 'rx' | 'order' | 'support';
   cust: string;
   phone: string;
   frameName: string;

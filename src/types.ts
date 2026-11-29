@@ -120,6 +120,7 @@ export interface Shop {
   status: ShopStatus;
   exp: string;
   trialEndsAt?: string;
+  expiresAt?: string;
   slug: string;
   price: number;
   color: string;

@@ -1010,6 +1010,11 @@ export function AdminPage() {
                     <div className="text-xs text-slate-600 mt-1 tabular-nums">
                       {s.exp} ({dLeft} يوم)
                     </div>
+                    {s.expiresAt && Number.isFinite(Date.parse(s.expiresAt)) && (
+                      <div className="text-[0.68rem] text-slate-500 mt-0.5 tabular-nums">
+                        ينتهي {new Date(s.expiresAt).toLocaleDateString('ar-EG')}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3">
                     <div className="space-y-2 text-xs">
@@ -1158,6 +1163,11 @@ export function AdminPage() {
                 <div className="shrink-0 text-end">
                   {stBadge(s.status)}
                   <div className="text-[0.68rem] text-slate-500 mt-1 tabular-nums">{dLeft} يوم متبقي</div>
+                  {s.expiresAt && Number.isFinite(Date.parse(s.expiresAt)) && (
+                    <div className="text-[0.65rem] text-slate-400 tabular-nums">
+                      حتى {new Date(s.expiresAt).toLocaleDateString('ar-EG')}
+                    </div>
+                  )}
                 </div>
               </div>
 

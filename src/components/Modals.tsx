@@ -618,12 +618,14 @@ export function Modals() {
   const [done, setDone] = useState<Inquiry | null>(null);
   const [checkoutRxRef, setCheckoutRxRef] = useState<string | null>(null);
   const [checkoutRxPreview, setCheckoutRxPreview] = useState<string | null>(null);
+  const [renewBusy, setRenewBusy] = useState(false);
 
   useEffect(() => {
     setF({});
     setDone(null);
     setCheckoutRxRef(null);
     setCheckoutRxPreview(null);
+    setRenewBusy(false);
   }, [modal]);
 
   if (!modal) return null;
@@ -759,33 +761,45 @@ export function Modals() {
   }
 
   if (t === 'renew' && typeof modal !== 'string' && modal.t === 'renew') {
-    const s = modal.s;
+    const s = shops.find((item) => item.id === modal.s.id) || modal.s;
     const months = Number(f.m || 1);
     const payMethod = (f.pm as 'InstaPay' | 'Vodafone Cash') || 'InstaPay';
     const refNo = f.ref || '';
     const amount =
       months === 12
         ? Math.round(s.price * annualPaidMonths)
+        : months === 6
+        ? Math.round(s.price * 6 * 0.85)
         : months === 3
         ? Math.round(s.price * 3 * 0.9)
         : Math.round(s.price);
 
+    const nowMs = Date.now();
+    const parsedCurExp = s.expiresAt ? Date.parse(s.expiresAt) : NaN;
+    const baseMs = Number.isFinite(parsedCurExp) && parsedCurExp > nowMs ? parsedCurExp : nowMs;
+    const previewExpiresDate = new Date(baseMs);
+    previewExpiresDate.setMonth(previewExpiresDate.getMonth() + months);
+
+    const durationOptions = [
+      { m: 1, label: 'شهر', tag: null, price: Math.round(s.price) },
+      { m: 3, label: '3 شهور', tag: 'خصم 10%', price: Math.round(s.price * 3 * 0.9) },
+      { m: 6, label: '6 شهور', tag: 'خصم 15%', price: Math.round(s.price * 6 * 0.85) },
+      {
+        m: 12,
+        label: 'سنة (12 شهر)',
+        tag: `${platformSettings.annualDiscountMonths ?? 2} شهر مجاناً`,
+        price: Math.round(s.price * annualPaidMonths),
+      },
+    ];
+
     return (
       <Modal title={`تجديد اشتراك ${s.name}`} onClose={close}>
         <div className="space-y-2 mb-4">
-          {[
-            { m: 1, label: 'تجديد شهري (شهر)', tag: null, price: Math.round(s.price) },
-            { m: 3, label: '3 أشهر', tag: 'خصم 10%', price: Math.round(s.price * 3 * 0.9) },
-            {
-              m: 12,
-              label: 'تجديد سنوي (12 شهر)',
-              tag: `${platformSettings.annualDiscountMonths ?? 2} شهر مجاناً`,
-              price: Math.round(s.price * annualPaidMonths),
-            },
-          ].map((opt) => (
+          {durationOptions.map((opt) => (
             <button
               key={opt.m}
               type="button"
+              disabled={renewBusy}
               onClick={() => setF({ ...f, m: String(opt.m) })}
               className={
                 'w-full flex justify-between p-3 rounded-xl border cursor-pointer ' +
@@ -802,6 +816,14 @@ export function Modals() {
             </button>
           ))}
         </div>
+
+        <div className="rounded-xl bg-sky-50/70 border border-sky-200 px-3 py-2 mb-3 text-xs text-slate-700 flex items-center justify-between gap-2">
+          <span>تاريخ الانتهاء الجديد:</span>
+          <b className="text-[#0284C7] tabular-nums">
+            {previewExpiresDate.toLocaleDateString('ar-EG', { year: 'numeric', month: 'short', day: 'numeric' })}
+          </b>
+        </div>
+
         <div className="space-y-2.5 mb-4">
           <div className="text-xs text-slate-600">طريقة التحصيل</div>
           <div className="grid grid-cols-2 gap-2">
@@ -809,6 +831,7 @@ export function Modals() {
               <button
                 key={pm}
                 type="button"
+                disabled={renewBusy}
                 onClick={() => setF({ ...f, pm })}
                 className={
                   'p-2.5 rounded-xl border text-xs font-bold cursor-pointer ' +
@@ -828,28 +851,59 @@ export function Modals() {
           />
         </div>
         <button
+          type="button"
+          disabled={renewBusy}
           className="btn btn-p w-full"
           onClick={async () => {
-            const newDays = (s.status === 'expired' || s.status === 'trial' ? 0 : s.days) + 30 * months;
-            await updateShop(s.id, {
-              days: newDays,
-              status: 'active',
-              exp: months === 12 ? 'مفعل (سنوي)' : `مفعل (${months} شهر)`,
-            });
-            await recordPayment({
-              shopId: s.id,
-              shopName: s.name,
-              amount,
-              method: payMethod,
-              referenceNo: refNo,
-              status: 'ok',
-            });
-            await logAudit('تجديد اشتراك', `تم تجديد ${s.name} لمدة ${months} شهر (${amount} ج.م)`, s.id);
-            close();
-            toast(`تم تجديد ${s.name} وتسجيل الدفعة ✓`);
+            if (renewBusy) return;
+            setRenewBusy(true);
+            try {
+              const confirmNowMs = Date.now();
+              const curExpMs = s.expiresAt ? Date.parse(s.expiresAt) : NaN;
+              const startMs = Number.isFinite(curExpMs) && curExpMs > confirmNowMs ? curExpMs : confirmNowMs;
+              const nextExpiresDate = new Date(startMs);
+              nextExpiresDate.setMonth(nextExpiresDate.getMonth() + months);
+              const nextExpiresAt = nextExpiresDate.toISOString();
+              const nextDays = Math.max(1, Math.ceil((nextExpiresDate.getTime() - confirmNowMs) / 86400000));
+              const nextStatus = s.status === 'expired' ? 'active' : 'active';
+              const expLabel =
+                months === 12
+                  ? 'مفعل (سنة)'
+                  : months === 6
+                  ? 'مفعل (6 شهور)'
+                  : months === 3
+                  ? 'مفعل (3 شهور)'
+                  : 'مفعل (شهر)';
+
+              const ok = await updateShop(s.id, {
+                expiresAt: nextExpiresAt,
+                days: nextDays,
+                status: nextStatus,
+                exp: expLabel,
+              });
+              if (ok === false) return;
+
+              await recordPayment({
+                shopId: s.id,
+                shopName: s.name,
+                amount,
+                method: payMethod,
+                referenceNo: refNo,
+                status: 'ok',
+              });
+              await logAudit(
+                'renew_shop',
+                `تم تجديد اشتراك ${s.name} لمدة ${months} شهر (${amount} ج.م) حتى ${nextExpiresDate.toLocaleDateString('ar-EG')}`,
+                s.id
+              );
+              close();
+              toast(`تم تجديد اشتراك ${s.name} بنجاح حتى ${nextExpiresDate.toLocaleDateString('ar-EG')} ✓`);
+            } finally {
+              setRenewBusy(false);
+            }
           }}
         >
-          تأكيد التجديد وتفعيل الاشتراك
+          {renewBusy ? 'جاري تجديد الاشتراك...' : 'تأكيد التجديد وتفعيل الاشتراك'}
         </button>
       </Modal>
     );

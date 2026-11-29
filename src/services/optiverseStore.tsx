@@ -100,6 +100,12 @@ export function getShopDaysLeft(shop: Shop): number {
     const ms = new Date(shop.trialEndsAt).getTime() - Date.now();
     return Math.max(0, Math.ceil(ms / 86400000));
   }
+  if (shop.expiresAt) {
+    const expMs = Date.parse(shop.expiresAt);
+    if (Number.isFinite(expMs)) {
+      return Math.max(0, Math.ceil((expMs - Date.now()) / 86400000));
+    }
+  }
   return Math.max(0, shop.days);
 }
 
@@ -441,7 +447,7 @@ export const SHOPS_PUBLIC_COLS =
 const SHOP_LIST_CORE_COLS =
   'id, owner_id, owner_name, owner_email, name, city, governorate, address, maps_url, onboarding_completed, enable_delivery_service, delivery_fee, delivery_areas, is_featured, ai_credits_limit, ai_credits_used, topup_credits, is_demo_admin_store, plan_tier, billing_cycle, slug, plan_name, price, status, days_left, trial_ends_at, expires_label, logo, color, wa_phone, created_at';
 
-const SHOP_LIST_COLS = `${SHOP_LIST_CORE_COLS}, theme_key`;
+const SHOP_LIST_COLS = `${SHOP_LIST_CORE_COLS}, theme_key, expires_at`;
 
 const SHOP_DETAIL_COLS = `${SHOP_LIST_COLS}, tagline, banner_image_url, video_url, ai_logo_generations, merchant_lens_configs, group_colors_in_store, show_color_swatches_to_customer, show_stock_count_to_customer, hide_out_of_stock_to_customer, show_business_hours_bar, working_hours_start, working_hours_end, reminder_review_hours, reminder_maintenance_months, reminder_exam_months, reminder_mode, reminder_notifications_enabled, promo_banner_enabled, promo_banner_text, recall_6m_enabled, recall_12m_enabled`;
 
@@ -518,7 +524,7 @@ export interface StoreCtxValue {
   userHasShop: boolean;
   refreshUserSessionAndShop: () => Promise<Shop | null>;
   setActiveShopSlug: (slug: string) => void;
-  updateShop: (shopId: string, patch: Partial<Shop>) => Promise<void>;
+  updateShop: (shopId: string, patch: Partial<Shop>) => Promise<boolean>;
   saveShopLensConfigs: (shopId: string, configs: MerchantLensBrandConfig[]) => Promise<void>;
   addTopUpCredits: (shopId: string, packFrames?: number, packPrice?: number) => Promise<void>;
   adminTopUpShopAiCredits: (shopId: string, credits?: number) => Promise<void>;
@@ -1092,6 +1098,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       status: Boolean(r.is_demo_admin_store) ? 'active' : (r.status || 'active'),
       days: typeof r.days_left === 'number' ? r.days_left : 14,
       trialEndsAt: r.trial_ends_at || undefined,
+      expiresAt: r.expires_at || undefined,
       exp: r.expires_label || '',
       logo: r.logo,
       tagline: r.tagline || undefined,
@@ -3095,7 +3102,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateShop = useCallback(
-    async (shopId: string, patch: Partial<Shop>) => {
+    async (shopId: string, patch: Partial<Shop>): Promise<boolean> => {
       if (
         patch.promoBannerEnabled !== undefined ||
         patch.promoBannerText !== undefined ||
@@ -3142,6 +3149,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
                 ...(patch.days !== undefined ? { days_left: patch.days } : {}),
                 ...(patch.exp !== undefined ? { expires_label: patch.exp } : {}),
                 ...(patch.trialEndsAt !== undefined ? { trial_ends_at: patch.trialEndsAt } : {}),
+                ...(patch.expiresAt !== undefined ? { expires_at: patch.expiresAt } : {}),
                 ...(patch.isFeatured !== undefined ? { is_featured: patch.isFeatured } : {}),
                 ...(patch.plan !== undefined ? { plan_name: patch.plan } : {}),
                 ...(patch.planTier !== undefined ? { plan_tier: patch.planTier } : {}),
@@ -3159,6 +3167,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           if (error) {
             logSupabaseError('updateShop:core', error);
             toast(formatSupabaseError(error, 'تعذر تحديث بيانات المتجر'));
+            return false;
           }
         }
         if (
@@ -3243,6 +3252,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           }
         }
       }
+      return true;
     },
     [toast]
   );

@@ -732,19 +732,23 @@ export function Modals() {
                 toast('اكتب اسم المحل أولاً');
                 return;
               }
-              await addShopManual({
-                name: f.n,
-                ownerName: f.o,
-                ownerEmail: f.em,
-                wa: f.wa,
-                governorate: f.gov || 'القاهرة',
-                city: f.gov || 'القاهرة',
-                address: f.addr,
-                mapsUrl: f.maps,
-                plan: f.p || dynamicPlans[0]?.name || 'أساسية',
-              });
-              close();
-              toast(`تمت إضافة ${f.n} ✓`);
+              try {
+                await addShopManual({
+                  name: f.n,
+                  ownerName: f.o,
+                  ownerEmail: f.em,
+                  wa: f.wa,
+                  governorate: f.gov || 'القاهرة',
+                  city: f.gov || 'القاهرة',
+                  address: f.addr,
+                  mapsUrl: f.maps,
+                  plan: f.p || dynamicPlans[0]?.name || 'أساسية',
+                });
+                close();
+                toast(`تمت إضافة ${f.n} ✓`);
+              } catch (err) {
+                toast(err instanceof Error ? err.message : 'تعذّر إضافة المحل');
+              }
             }}
           >
             إضافة المحل

@@ -165,7 +165,8 @@ export function MerchantPage() {
     authLoading,
     signInUnified,
     signInWithGoogle,
-    signInWithApple,
+    adminPreviewShopId,
+    exitAdminPreview,
     signInWithPhoneOtp,
     registerMerchant,
     signOut,
@@ -315,7 +316,7 @@ export function MerchantPage() {
   const [statsRefreshing, setStatsRefreshing] = useState(false);
 
   const refreshLiveStats = useCallback(async () => {
-    if (!activeShop?.id) return;
+    if (authLoading || !session?.userId || !activeShop?.id) return;
     setStatsRefreshing(true);
     try {
       const scoped = products.filter((p) => p.shopId === activeShop.id && !p.isDeleted);
@@ -324,14 +325,15 @@ export function MerchantPage() {
     } finally {
       setStatsRefreshing(false);
     }
-  }, [activeShop?.id, products]);
+  }, [authLoading, session?.userId, activeShop?.id, products]);
 
   useEffect(() => {
+    if (authLoading || !session?.userId || !activeShop?.id) return;
     void refreshLiveStats();
-  }, [refreshLiveStats, sec]);
+  }, [authLoading, session?.userId, activeShop?.id, refreshLiveStats, sec]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !activeShop?.id) return;
+    if (typeof window === 'undefined' || authLoading || !session?.userId || !activeShop?.id) return;
     const onUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent<{ shopId?: string }>).detail;
       if (!detail?.shopId || detail.shopId === activeShop.id) {
@@ -344,11 +346,11 @@ export function MerchantPage() {
       window.removeEventListener(ANALYTICS_UPDATED_EVENT, onUpdated);
       window.removeEventListener('storage', onUpdated);
     };
-  }, [activeShop?.id, refreshLiveStats]);
+  }, [authLoading, session?.userId, activeShop?.id, refreshLiveStats]);
 
   useEffect(() => {
     const shopId = activeShop?.id;
-    if (!shopId || sec !== 'prods') return;
+    if (authLoading || !session?.userId || !shopId || sec !== 'prods') return;
     let cancelled = false;
     setProdsLoading(true);
     setProdsError(null);
@@ -376,7 +378,7 @@ export function MerchantPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeShop?.id, sec, debouncedProdSearch, invFilter, prodsRetryNonce, fetchMerchantProductsPage]);
+  }, [authLoading, session?.userId, activeShop?.id, sec, debouncedProdSearch, invFilter, prodsRetryNonce, fetchMerchantProductsPage]);
 
   const loadMoreMerchantProds = useCallback(async () => {
     if (!activeShop?.id || prodsLoadingMore || !prodsHasMore) return;
@@ -413,7 +415,7 @@ export function MerchantPage() {
 
   useEffect(() => {
     const shopId = activeShop?.id;
-    if (!shopId || sec !== 'crm') return;
+    if (authLoading || !session?.userId || !shopId || sec !== 'crm') return;
     let cancelled = false;
     setInqLoading(true);
     setCrmLoading(true);
@@ -465,7 +467,7 @@ export function MerchantPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeShop?.id, sec, debouncedCrmSearch, crmRetryNonce, fetchMerchantInquiriesPage, fetchMerchantCrmPage]);
+  }, [authLoading, session?.userId, activeShop?.id, sec, debouncedCrmSearch, crmRetryNonce, fetchMerchantInquiriesPage, fetchMerchantCrmPage]);
 
   const loadMoreMerchantInq = useCallback(async () => {
     if (!activeShop?.id || inqLoadingMore || !inqHasMore) return;
@@ -552,14 +554,14 @@ export function MerchantPage() {
 
   // Never allow Super Admin / Admin accounts to get stuck in Merchant Dashboard or Onboarding
   useEffect(() => {
-    if (!authLoading && session && isAdminRole(session.role) && !activeShop?.isDemoAdminStore) {
+    if (!authLoading && session && isAdminRole(session.role) && !adminPreviewShopId && !activeShop?.isDemoAdminStore) {
       navigate('/admin');
     }
-  }, [authLoading, session, activeShop?.isDemoAdminStore, navigate]);
+  }, [authLoading, session, adminPreviewShopId, activeShop?.isDemoAdminStore, navigate]);
 
   // Block direct access to preview or VIP assistant when shop status is pending
   useEffect(() => {
-    if (!activeShop?.id || activeShop.status !== 'pending') return;
+    if (!activeShop?.id || activeShop.isDemoAdminStore || activeShop.status !== 'pending') return;
     const curUrl =
       typeof window !== 'undefined' ? window.location.pathname + window.location.search : route;
     const lower = curUrl.toLowerCase();
@@ -575,7 +577,7 @@ export function MerchantPage() {
       toast('المتجر غير مفعّل حتى تأكيد الإدارة');
       navigate('/');
     }
-  }, [activeShop?.id, activeShop?.status, vipModeOpen, route, navigate, toast]);
+  }, [activeShop?.id, activeShop?.isDemoAdminStore, activeShop?.status, vipModeOpen, route, navigate, toast]);
 
   // Dispatch Service Worker notifications strictly for today's due CRM reminders (never for chats/orders)
   useEffect(() => {
@@ -692,15 +694,6 @@ export function MerchantPage() {
     }
   };
 
-  const handleApple = async () => {
-    setAuthErr(null);
-    setSubmitting(true);
-    const res = await signInWithApple();
-    setSubmitting(false);
-    if (!res.ok) {
-      setAuthErr(res.error || 'تعذر تسجيل الدخول عبر Apple');
-    }
-  };
 
   if (!session || (session.role !== 'merchant' && !isAdminRole(session.role))) {
     return (
@@ -760,7 +753,7 @@ export function MerchantPage() {
               <div>
                 وضع المعاينة التفاعلية نشط. عند ربط <code className="font-mono font-bold">VITE_SUPABASE_URL</code> و{' '}
                 <code className="font-mono font-bold">VITE_SUPABASE_ANON_KEY</code> يتم التفعيل الكامل مع Supabase Auth
-                (Google · Apple · OTP).
+                (Google · البريد الإلكتروني · OTP).
               </div>
               <button
                 type="button"
@@ -810,17 +803,6 @@ export function MerchantPage() {
                   المتابعة عبر حساب Google
                 </button>
 
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={handleApple}
-                  className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-[#0F172A] text-white font-bold text-sm hover:bg-slate-800 transition cursor-pointer"
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43Zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45Z" />
-                  </svg>
-                  المتابعة عبر حساب Apple
-                </button>
               </div>
 
               <div className="flex items-center gap-3 text-xs text-slate-400">
@@ -1093,10 +1075,11 @@ export function MerchantPage() {
   const shopInq = inq.filter((q) => q.shopId === activeShop.id);
   const newCount = shopInq.filter((q) => q.status === 'new').length;
   const trialDaysLeft = getShopDaysLeft(activeShop);
-  const expiredOrPaused = isShopExpiredOrPaused(activeShop);
-  const isPendingShop = activeShop.status === 'pending';
+  const expiredOrPaused = !activeShop.isDemoAdminStore && isShopExpiredOrPaused(activeShop);
+  const isPendingShop = !activeShop.isDemoAdminStore && activeShop.status === 'pending';
+  const isDemoAdmin = Boolean(activeShop.isDemoAdminStore);
   const canShowStoreAccess =
-    Boolean(activeShop.isDemoAdminStore) ||
+    isDemoAdmin ||
     activeShop.status === 'trial' ||
     activeShop.status === 'active' ||
     activeShop.status === 'soon';
@@ -1719,6 +1702,23 @@ export function MerchantPage() {
         </div>
       }
     >
+      {/* Admin Preview Mode Top Banner */}
+      {(adminPreviewShopId || (isAdminRole(session?.role) && activeShop.isDemoAdminStore)) && (
+        <div className="mb-4 rounded-2xl p-4 bg-amber-500/15 border-2 border-amber-500/40 text-amber-950 dark:text-amber-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-black text-sm sm:text-base">
+            <span className="text-xl">🧪</span>
+            <span>وضع معاينة الأدمن — متجر تجريبي ({activeShop.name})</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm !bg-amber-600 hover:!bg-amber-700 !text-white font-bold whitespace-nowrap shrink-0 shadow-xs cursor-pointer"
+            onClick={exitAdminPreview}
+          >
+            العودة للإدارة العليا
+          </button>
+        </div>
+      )}
+
       {isPendingShop && (
         <div className="mb-4 rounded-2xl p-4 bg-amber-50 border-2 border-amber-300 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
@@ -1755,7 +1755,7 @@ export function MerchantPage() {
       )}
       {sec === 'home' && (
         <>
-          {expiredOrPaused ? (
+          {!isDemoAdmin && expiredOrPaused ? (
             <div className="mb-4 rounded-2xl p-4 bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="font-extrabold text-rose-800 text-sm sm:text-base">
@@ -1782,7 +1782,7 @@ export function MerchantPage() {
                 <I n="msg" s={14} /> تجديد الاشتراك عبر واتساب الإدارة
               </a>
             </div>
-          ) : activeShop.status === 'trial' ? (
+          ) : !isDemoAdmin && activeShop.status === 'trial' ? (
             <div className="mb-4 rounded-2xl p-4 bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-3">
               <div className="flex-1 min-w-[220px]">
                 <div className="font-extrabold text-sm sm:text-base text-[#0F172A] flex items-center gap-2 flex-wrap">
@@ -3649,10 +3649,18 @@ export function MerchantPage() {
                   </div>
                   <div className="mt-1 flex items-center gap-2 flex-wrap">
                     <span className="badge b-info text-xs font-extrabold">
-                      متبقي في اشتراكك: <span dir="ltr">{trialDaysLeft}</span> يوماً
+                      {isDemoAdmin ? (
+                        'متجر تجريبي مفعل دائمًا'
+                      ) : (
+                        <>
+                          متبقي في اشتراكك: <span dir="ltr">{trialDaysLeft}</span> يوماً
+                        </>
+                      )}
                     </span>
                     <span className="text-xs text-slate-500">
-                      {activeShop.status === 'trial'
+                      {isDemoAdmin
+                        ? 'وضع معاينة الإدارة العليا'
+                        : activeShop.status === 'trial'
                         ? 'فترة تجريبية مجانية'
                         : activeShop.status === 'pending'
                         ? 'بانتظار تأكيد الإدارة'

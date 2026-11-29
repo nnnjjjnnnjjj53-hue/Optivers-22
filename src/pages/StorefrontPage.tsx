@@ -112,7 +112,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     : '';
   const queryParams = new URLSearchParams(queryString);
   const isMerchantPreview = queryParams.get('preview') === 'merchant';
-  const isPendingBlocked = Boolean(shop && shop.status === 'pending');
+  const isPendingBlocked = Boolean(shop && !shop.isDemoAdminStore && shop.status === 'pending');
 
   useEffect(() => {
     if (isPendingBlocked) {

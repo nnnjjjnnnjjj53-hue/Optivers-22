@@ -344,6 +344,56 @@ export interface AdminStatsSummary {
   paidRevenue: number;
 }
 
+export function logSupabaseError(context: string, error: any) {
+  if (!error) return;
+  console.error(`[Supabase Error in ${context}]`, {
+    message: error?.message,
+    details: error?.details,
+    hint: error?.hint,
+    code: error?.code,
+    full: error,
+  });
+}
+
+export function formatSupabaseError(error: any, fallbackMessage: string): string {
+  if (!error) return fallbackMessage;
+  const msg = String(error?.message || '');
+  const details = String(error?.details || '');
+  const code = String(error?.code || '');
+
+  if (
+    code === '42501' ||
+    msg.includes('permission denied') ||
+    msg.includes('Insufficient privileges') ||
+    msg.includes('row-level security') ||
+    msg.includes('JWT')
+  ) {
+    return 'ليس لديك صلاحية لإجراء هذه العملية أو انتهت جلستك الحالية';
+  }
+  if (code === '23505' || msg.includes('duplicate key') || msg.includes('already exists')) {
+    return 'البيانات المدخلة مسجلة مسبقاً (مكررة)';
+  }
+  if (code === 'PGRST116' || msg.includes('Results contain 0 rows') || msg.includes('not found')) {
+    return 'لم يتم العثور على البيانات المطلوبة';
+  }
+  if (msg.includes('create_my_shop') || details.includes('create_my_shop')) {
+    return 'تعذر تسجيل المحل حالياً، يرجى مراجعة البيانات';
+  }
+  if (msg.includes('Failed to fetch') || msg.includes('network') || msg.includes('NetworkError')) {
+    return 'تعذر الاتصال بالخادم، يرجى التحقق من اتصالك بالإنترنت';
+  }
+  if (msg.includes('Email not confirmed')) {
+    return 'يرجى تأكيد بريدك الإلكتروني أولاً قبل تسجيل الدخول';
+  }
+  if (msg.includes('Invalid login credentials')) {
+    return 'البريد الإلكتروني أو كلمة المرور غير صحيحة';
+  }
+  return error?.message || fallbackMessage;
+}
+
+export const SHOPS_PUBLIC_COLS =
+  'id, slug, name, city, governorate, address, color, logo, wa_phone, status, is_featured, enable_delivery_service, maps_url, delivery_fee, delivery_areas, working_hours_start, working_hours_end, show_business_hours_bar, show_color_swatches_to_customer, show_stock_count_to_customer, hide_out_of_stock_to_customer, group_colors_in_store, merchant_lens_configs, onboarding_completed, created_at, is_demo_admin_store, plan_tier, theme_key, tagline, banner_image_url, video_url, promo_banner_enabled, promo_banner_text';
+
 const SHOP_LIST_CORE_COLS =
   'id, owner_id, owner_name, owner_email, name, city, governorate, address, maps_url, onboarding_completed, enable_delivery_service, delivery_fee, delivery_areas, is_featured, ai_credits_limit, ai_credits_used, topup_credits, is_demo_admin_store, plan_tier, billing_cycle, slug, plan_name, price, status, days_left, trial_ends_at, expires_label, logo, color, wa_phone, created_at';
 
@@ -406,7 +456,6 @@ export interface StoreCtxValue {
     password: string
   ) => Promise<{ ok: boolean; role?: 'super_admin' | 'admin' | 'merchant'; error?: string; needsMfa?: boolean }>;
   signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
-  signInWithApple: () => Promise<{ ok: boolean; error?: string }>;
   signInWithPhoneOtp: (phone: string) => Promise<{ ok: boolean; error?: string }>;
   registerMerchant: (opts: {
     email: string;
@@ -561,6 +610,8 @@ export interface StoreCtxValue {
   fetchAdminAuditLogsPage: (opts: { page: number; pageSize?: number }) => Promise<PaginatedResult<AuditLog>>;
   fetchAdminStatsSummary: () => Promise<AdminStatsSummary>;
   loadShopAdminContext: (shopId: string) => Promise<void>;
+  demoShop: Shop | null;
+  loadAdminDemoStore: () => Promise<Shop | null>;
   adminPreviewShopId: string | null;
   exitAdminPreview: () => void;
 }
@@ -579,6 +630,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
   const [modal, setModal] = useState<ModalState>(null);
   const [tst, setTst] = useState<string | null>(null);
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [demoShop, setDemoShop] = useState<Shop | null>(null);
   const [adminPreviewShopId, setAdminPreviewShopId] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
 
@@ -630,6 +682,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
   auditRef.current = auditLogs;
   const reviewsRef = useRef<ProductReview[]>(reviews);
   reviewsRef.current = reviews;
+  const adminPreviewShopIdRef = useRef<string | null>(adminPreviewShopId);
+  adminPreviewShopIdRef.current = adminPreviewShopId;
 
   const toast = useCallback((m: string) => {
     setTst(m);
@@ -841,7 +895,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
   const activeShop: Shop =
     adminPreviewShopId
-      ? shops.find((s) => s.id === adminPreviewShopId) || fallbackShop
+      ? shops.find((s) => s.id === adminPreviewShopId) ||
+        (demoShop?.id === adminPreviewShopId ? demoShop : fallbackShop)
       : (routeSlug ? shops.find((s) => s.slug === routeSlug) : undefined) ||
         (session && session.role === 'merchant'
           ? userMerchantShop || fallbackShop
@@ -906,8 +961,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       return [...prev, ...newExtras];
     });
 
-    if (intoSupabase && supabase) {
-      await Promise.all([
+    if (intoSupabase && supabase && sessionRef.current?.userId) {
+      const [ltErr, brErr, exErr] = await Promise.all([
         supabase.from('lens_types').upsert(
           newLenses.map((l, idx) => ({
             id: l.id,
@@ -946,6 +1001,9 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           }))
         ),
       ]);
+      if (ltErr.error) logSupabaseError('seedCatalogForShop:lens_types', ltErr.error);
+      if (brErr.error) logSupabaseError('seedCatalogForShop:brands', brErr.error);
+      if (exErr.error) logSupabaseError('seedCatalogForShop:extras', exErr.error);
     }
   }, []);
 
@@ -1282,6 +1340,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         supabase!.from('plans').select(PLAN_COLS).order('sort_order', { ascending: true })
       ),
     ]);
+    if (settingsRes.error) logSupabaseError('fetchSettingsAndPlans:platform_settings', settingsRes.error);
+    if (plansRes.error) logSupabaseError('fetchSettingsAndPlans:plans', plansRes.error);
     applyPlatformSettingsAndPlans(settingsRes.data, plansRes.data || undefined);
   }, [applyPlatformSettingsAndPlans]);
 
@@ -1295,6 +1355,9 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         supabase!.from('extras').select(EXTRA_COLS).eq('shop_id', shopId).order('sort_order', { ascending: true }),
       ])
     );
+    if (ltRes.error) logSupabaseError('fetchScopedCatalog:lens_types', ltRes.error);
+    if (brRes.error) logSupabaseError('fetchScopedCatalog:brands', brRes.error);
+    if (exRes.error) logSupabaseError('fetchScopedCatalog:extras', exRes.error);
     if (ltRes.data?.length) {
       setLensTypes((prev) => [
         ...prev.filter((x) => x.shopId !== shopId),
@@ -1453,7 +1516,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           res = await buildQuery(PRODUCT_LIST_CORE_COLS);
         }
         if (res.error) {
-          throw new Error(res.error.message || 'تعذر تحميل المنتجات');
+          logSupabaseError('fetchStorefrontProductsPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل المنتجات'));
         }
         const rows = mapDbProductRows(res.data || [], []);
         mergeProductsState(rows);
@@ -1489,6 +1553,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           .eq('product_id', productId)
           .order('created_at', { ascending: false }),
       ]);
+      if (imgsRes.error) logSupabaseError('fetchProductDetails:product_images', imgsRes.error);
+      if (revRes.error) logSupabaseError('fetchProductDetails:frame_reviews', revRes.error);
       const mappedImgs: ProductImage[] = (imgsRes.data || []).map((im: any) => ({
         id: im.id,
         productId: im.product_id,
@@ -1581,12 +1647,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             .range(from, to);
         };
 
-        let res = await buildQuery(SHOP_LIST_COLS);
+        const res = await buildQuery(SHOPS_PUBLIC_COLS);
         if (res.error) {
-          res = await buildQuery(SHOP_LIST_CORE_COLS);
-        }
-        if (res.error) {
-          throw new Error(res.error.message || 'تعذر تحميل دليل المحلات');
+          logSupabaseError('fetchDirectoryShopsPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل دليل المحلات'));
         }
         const rows = (res.data || []).map(mapDbShopRow);
         return {
@@ -1614,7 +1678,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       invFilter?: 'all' | 'in_stock' | 'low' | 'out' | 'hidden';
     }): Promise<PaginatedResult<Product>> => {
       const cleanSearch = search.trim();
-      if (!supabase) {
+      if (!supabase || !sessionRef.current?.userId) {
         const filtered = productsRef.current
           .filter((p) => p.shopId === shopId && !p.isDeleted)
           .filter((p) => {
@@ -1663,7 +1727,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           res = await buildQuery(PRODUCT_LIST_CORE_COLS);
         }
         if (res.error) {
-          throw new Error(res.error.message || 'تعذر تحميل نظارات المتجر');
+          logSupabaseError('fetchMerchantProductsPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل نظارات المتجر'));
         }
         const rows = mapDbProductRows(res.data || [], []);
         mergeProductsState(rows);
@@ -1690,7 +1755,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       search?: string;
     }): Promise<PaginatedResult<Inquiry>> => {
       const cleanSearch = search.trim();
-      if (!supabase) {
+      if (!supabase || !sessionRef.current?.userId) {
         const filtered = inqRef.current
           .filter((x) => x.shopId === shopId)
           .filter((x) => {
@@ -1723,7 +1788,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to);
-        if (res.error) throw new Error(res.error.message || 'تعذر تحميل الطلبات');
+        if (res.error) {
+          logSupabaseError('fetchMerchantInquiriesPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل الطلبات'));
+        }
         const mineIds = getMyInquiryIds();
         const rows = (res.data || []).map((r: any) => mapDbInquiryRow(r, mineIds));
         return {
@@ -1749,7 +1817,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       search?: string;
     }): Promise<PaginatedResult<CrmCustomer>> => {
       const cleanSearch = search.trim();
-      if (!supabase) {
+      if (!supabase || !sessionRef.current?.userId) {
         const filtered = crmRef.current
           .filter((c) => c.shopId === shopId)
           .filter((c) => {
@@ -1786,7 +1854,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         };
         let res = await buildQuery(CRM_COLS);
         if (res.error) res = await buildQuery(CRM_CORE_COLS);
-        if (res.error) throw new Error(res.error.message || 'تعذر تحميل سجل العملاء');
+        if (res.error) {
+          logSupabaseError('fetchMerchantCrmPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل سجل العملاء'));
+        }
         const rows = (res.data || []).map(mapDbCrmRow);
         return {
           rows,
@@ -1811,7 +1882,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       statusFilter?: string;
     }): Promise<PaginatedResult<Shop>> => {
       const cleanSearch = search.trim();
-      if (!supabase) {
+      if (!supabase || !isAdminRole(sessionRef.current?.role)) {
         const filtered = shopsRef.current.filter((s) => {
           if (statusFilter !== 'all') {
             if (statusFilter === 'pending' && s.status !== 'pending') return false;
@@ -1864,7 +1935,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         };
         let res = await buildQuery(SHOP_LIST_COLS);
         if (res.error) res = await buildQuery(SHOP_LIST_CORE_COLS);
-        if (res.error) throw new Error(res.error.message || 'تعذر تحميل قائمة المحلات');
+        if (res.error) {
+          logSupabaseError('fetchAdminShopsPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل قائمة المحلات'));
+        }
         const rows = (res.data || []).map(mapDbShopRow);
         setShops((prev) => {
           const map = new Map(prev.map((s) => [s.id, s]));
@@ -1883,7 +1957,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
   const fetchAdminPaymentsPage = useCallback(
     async ({ page, pageSize = 25 }: { page: number; pageSize?: number }): Promise<PaginatedResult<PaymentRecord>> => {
-      if (!supabase) {
+      if (!supabase || !isAdminRole(sessionRef.current?.role)) {
         const from = page * pageSize;
         const rows = paymentsRef.current.slice(from, from + pageSize);
         return {
@@ -1901,7 +1975,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to);
-        if (res.error) throw new Error(res.error.message || 'تعذر تحميل المدفوعات');
+        if (res.error) {
+          logSupabaseError('fetchAdminPaymentsPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل المدفوعات'));
+        }
         const rows = (res.data || []).map(mapDbPaymentRow);
         return {
           rows,
@@ -1915,7 +1992,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
   const fetchAdminAuditLogsPage = useCallback(
     async ({ page, pageSize = 25 }: { page: number; pageSize?: number }): Promise<PaginatedResult<AuditLog>> => {
-      if (!supabase) {
+      if (!supabase || !isAdminRole(sessionRef.current?.role)) {
         const from = page * pageSize;
         const rows = auditRef.current.slice(from, from + pageSize);
         return {
@@ -1933,7 +2010,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to);
-        if (res.error) throw new Error(res.error.message || 'تعذر تحميل سجل النشاط');
+        if (res.error) {
+          logSupabaseError('fetchAdminAuditLogsPage', res.error);
+          throw new Error(formatSupabaseError(res.error, 'تعذر تحميل سجل النشاط'));
+        }
         const rows = (res.data || []).map(mapDbAuditRow);
         return {
           rows,
@@ -1946,7 +2026,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
   );
 
   const fetchAdminStatsSummary = useCallback(async (): Promise<AdminStatsSummary> => {
-    if (!supabase) {
+    if (!supabase || !isAdminRole(sessionRef.current?.role)) {
       const s = shopsRef.current;
       return {
         totalShops: s.length,
@@ -1962,48 +2042,65 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     }
 
     return cachedQuery('admin-stats:summary', async () => {
-      const [
-        totalRes,
-        pendingRes,
-        activeRes,
-        trialRes,
-        pausedRes,
-        prodsRes,
-        inqRes,
-        crmRes,
-        paidRes,
-      ] = await Promise.all([
-        supabase!.from('shops').select('id', { count: 'exact', head: true }),
-        supabase!.from('shops').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-        supabase!.from('shops').select('id', { count: 'exact', head: true }).eq('status', 'active'),
-        supabase!.from('shops').select('id', { count: 'exact', head: true }).eq('status', 'trial'),
-        supabase!.from('shops').select('id', { count: 'exact', head: true }).in('status', ['paused', 'expired']),
-        supabase!.from('products').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
-        supabase!.from('inquiries').select('id', { count: 'exact', head: true }),
-        supabase!.from('crm_customers').select('id', { count: 'exact', head: true }),
-        supabase!.from('payments').select('amount').eq('status', 'ok'),
-      ]);
-      const paidRevenue = (paidRes.data || []).reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
-      return {
-        totalShops: totalRes.count ?? shopsRef.current.length,
-        pendingShops: pendingRes.count ?? 0,
-        activeShops: activeRes.count ?? 0,
-        trialShops: trialRes.count ?? 0,
-        pausedOrExpiredShops: pausedRes.count ?? 0,
-        totalProducts: prodsRes.count ?? 0,
-        totalInquiries: inqRes.count ?? 0,
-        totalCrmCustomers: crmRes.count ?? 0,
-        paidRevenue,
-      };
+      try {
+        const [
+          totalRes,
+          pendingRes,
+          activeRes,
+          trialRes,
+          pausedRes,
+          prodsRes,
+          inqRes,
+          crmRes,
+          paidRes,
+        ] = await Promise.all([
+          supabase!.from('shops').select('id', { count: 'exact', head: true }),
+          supabase!.from('shops').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+          supabase!.from('shops').select('id', { count: 'exact', head: true }).eq('status', 'active'),
+          supabase!.from('shops').select('id', { count: 'exact', head: true }).eq('status', 'trial'),
+          supabase!.from('shops').select('id', { count: 'exact', head: true }).in('status', ['paused', 'expired']),
+          supabase!.from('products').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
+          supabase!.from('inquiries').select('id', { count: 'exact', head: true }),
+          supabase!.from('crm_customers').select('id', { count: 'exact', head: true }),
+          supabase!.from('payments').select('amount').eq('status', 'ok'),
+        ]);
+        const paidRevenue = (paidRes.data || []).reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
+        return {
+          totalShops: totalRes.count ?? shopsRef.current.length,
+          pendingShops: pendingRes.count ?? 0,
+          activeShops: activeRes.count ?? 0,
+          trialShops: trialRes.count ?? 0,
+          pausedOrExpiredShops: pausedRes.count ?? 0,
+          totalProducts: prodsRes.count ?? 0,
+          totalInquiries: inqRes.count ?? 0,
+          totalCrmCustomers: crmRes.count ?? 0,
+          paidRevenue,
+        };
+      } catch (err: any) {
+        logSupabaseError('fetchAdminStatsSummary', err);
+        const s = shopsRef.current;
+        return {
+          totalShops: s.length,
+          pendingShops: s.filter((x) => x.status === 'pending').length,
+          activeShops: s.filter((x) => x.status === 'active').length,
+          trialShops: s.filter((x) => x.status === 'trial').length,
+          pausedOrExpiredShops: s.filter((x) => x.status === 'paused' || x.status === 'expired').length,
+          totalProducts: productsRef.current.filter((p) => !p.isDeleted).length,
+          totalInquiries: inqRef.current.length,
+          totalCrmCustomers: crmRef.current.length,
+          paidRevenue: 0,
+        };
+      }
     });
   }, []);
 
   const loadShopAdminContext = useCallback(
     async (shopId: string) => {
-      if (!supabase || !shopId) return;
+      if (!supabase || !shopId || !sessionRef.current?.userId) return;
       const [shopRes, prodsRes, inqRes, crmRes] = await Promise.all([
         cachedQuery(`shops:detail:${shopId}`, async () => {
           const r = await supabase!.from('shops').select(SHOP_DETAIL_COLS).eq('id', shopId).maybeSingle();
+          if (r.error) logSupabaseError('loadShopAdminContext:shops', r.error);
           return r.error ? supabase!.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', shopId).maybeSingle() : r;
         }),
         fetchMerchantProductsPage({ shopId, page: 0, pageSize: 24 }),
@@ -2032,7 +2129,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         opts?.routeOverride ||
         (typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/');
       const activeRole = opts?.role ?? sessionRef.current?.role;
-      const activeShopId = opts?.shopId ?? sessionRef.current?.shopId;
+      const activeShopId = opts?.shopId ?? adminPreviewShopIdRef.current ?? sessionRef.current?.shopId;
       const force = Boolean(opts?.force);
       const inflightKey = `${curPath}|${activeRole || 'anon'}|${activeShopId || ''}`;
 
@@ -2062,7 +2159,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           : '';
 
         const activeRole = opts?.role ?? sessionRef.current?.role;
-        const activeShopId = opts?.shopId ?? sessionRef.current?.shopId;
+        const activeShopId = opts?.shopId ?? adminPreviewShopIdRef.current ?? sessionRef.current?.shopId;
         const force = Boolean(opts?.force);
 
         // 1. Public / Customer Storefront: fetch ONLY that shop, its catalog, and page 0 (24) of published products
@@ -2072,18 +2169,29 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             cachedQuery(`shops:public:${storefrontSlug}`, async () => {
               const r = await supabase!
                 .from('shops_public')
-                .select(SHOP_DETAIL_COLS)
+                .select(SHOPS_PUBLIC_COLS)
                 .eq('slug', storefrontSlug)
                 .maybeSingle();
-              return r.error
-                ? supabase!.from('shops_public').select(SHOP_LIST_CORE_COLS).eq('slug', storefrontSlug).maybeSingle()
-                : r;
+              if (r.error) {
+                logSupabaseError('storefront:shops_public', r.error);
+              }
+              return r;
             }),
             fetchSettingsAndPlans(force),
           ]);
           if (shopRes.data) {
             const mappedShop = mapDbShopRow(shopRes.data);
-            setShops([mappedShop]);
+            setShops((prev) => {
+              const existing = prev.find((s) => s.id === mappedShop.id);
+              const merged: Shop = existing
+                ? {
+                    ...existing,
+                    ...mappedShop,
+                    status: mappedShop.isDemoAdminStore ? 'active' : mappedShop.status,
+                  }
+                : mappedShop;
+              return [merged, ...prev.filter((s) => s.id !== mappedShop.id)];
+            });
             setActiveShopSlug(mappedShop.slug);
             if (force) invalidateCache(`products:storefront:${mappedShop.id}`);
             await Promise.all([
@@ -2113,27 +2221,49 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        // 4. Admin Dashboard: settings + plans + page 0 shops (list cols) + page 0 payments & audit_logs
-        if (isAdminRole(activeRole) && !isMerchantPath) {
+        // 4. Admin Dashboard: settings + plans + page 0 shops + payments + audit_logs + cached demo store
+        if (isAdminRole(activeRole) && !isMerchantPath && sessionRef.current?.userId) {
           if (force) {
             invalidateCache('shops:admin:');
             invalidateCache('payments:admin:');
             invalidateCache('audit:admin:');
+            invalidateCache('shops:demo_admin');
           }
-          const [, shopsRes, payRes, auditRes] = await Promise.all([
+          const [, shopsRes, payRes, auditRes, demoRes] = await Promise.all([
             fetchSettingsAndPlans(force),
             fetchAdminShopsPage({ page: 0, pageSize: 25 }),
             fetchAdminPaymentsPage({ page: 0, pageSize: 25 }),
             fetchAdminAuditLogsPage({ page: 0, pageSize: 25 }),
+            cachedQuery('shops:demo_admin', async () => {
+              const r = await supabase!
+                .from('shops')
+                .select(SHOP_DETAIL_COLS)
+                .eq('is_demo_admin_store', true)
+                .maybeSingle();
+              if (r.error) logSupabaseError('hydrate:demoShop', r.error);
+              return r;
+            }),
           ]);
-          if (shopsRes.rows.length) setShops(shopsRes.rows);
+          const mergedShops = [...shopsRes.rows];
+          if (demoRes?.data) {
+            const mappedDemo = mapDbShopRow(demoRes.data);
+            setDemoShop(mappedDemo);
+            const idx = mergedShops.findIndex((s) => s.id === mappedDemo.id);
+            if (idx >= 0) mergedShops[idx] = { ...mergedShops[idx], ...mappedDemo };
+            else mergedShops.unshift(mappedDemo);
+          }
+          if (mergedShops.length) setShops(mergedShops);
           if (payRes.rows.length) setPayments(payRes.rows);
           if (auditRes.rows.length) setAuditLogs(auditRes.rows);
           return;
         }
 
-        // 5. Merchant Dashboard (or Admin impersonating a specific shop): ONLY activeShopId
-        if (activeShopId && (activeRole === 'merchant' || (isAdminRole(activeRole) && isMerchantPath))) {
+        // 5. Merchant Dashboard (or Admin previewing a specific shop): ONLY activeShopId
+        if (
+          activeShopId &&
+          sessionRef.current?.userId &&
+          (activeRole === 'merchant' || (isAdminRole(activeRole) && isMerchantPath))
+        ) {
           if (force) {
             invalidateCache(`shops:detail:${activeShopId}`);
             invalidateCache(`products:merchant:${activeShopId}`);
@@ -2143,6 +2273,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           const [shopRes, , prodsRes, inqRes, crmRes] = await Promise.all([
             cachedQuery(`shops:detail:${activeShopId}`, async () => {
               const r = await supabase!.from('shops').select(SHOP_DETAIL_COLS).eq('id', activeShopId).maybeSingle();
+              if (r.error) logSupabaseError('hydrate:merchantShop', r.error);
               return r.error
                 ? supabase!.from('shops').select(SHOP_LIST_CORE_COLS).eq('id', activeShopId).maybeSingle()
                 : r;
@@ -2203,21 +2334,27 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
       let roleRow: { role: 'super_admin' | 'admin' | 'merchant'; shop_id?: string | null } | null = null;
 
-      const { data: byId } = await supabase
+      const { data: byId, error: byIdErr } = await supabase
         .from('user_roles')
         .select('role, shop_id')
         .eq('user_id', user.id)
         .maybeSingle();
 
+      if (byIdErr) {
+        logSupabaseError('resolveSupabaseUser:user_roles_by_id', byIdErr);
+      }
+
       if (byId) {
         roleRow = byId;
-      } else if (email) {
-        const { data: byEmail } = await supabase
+      } else if (!byIdErr && email) {
+        const { data: byEmail, error: byEmailErr } = await supabase
           .from('user_roles')
           .select('role, shop_id')
           .eq('email', email)
           .maybeSingle();
-        if (byEmail) {
+        if (byEmailErr) {
+          logSupabaseError('resolveSupabaseUser:user_roles_by_email', byEmailErr);
+        } else if (byEmail) {
           roleRow = byEmail;
         }
       }
@@ -2299,11 +2436,12 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     const email = (user.email || '').trim().toLowerCase();
     const adminEmail = getAdminOwnerEmail();
 
-    const { data: roleRow } = await supabase
+    const { data: roleRow, error: roleErr } = await supabase
       .from('user_roles')
       .select('role, shop_id')
       .eq('user_id', user.id)
       .maybeSingle();
+    if (roleErr) logSupabaseError('refreshUserSessionAndShop:user_roles', roleErr);
 
     const isAdmin =
       roleRow?.role === 'super_admin' ||
@@ -2517,7 +2655,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
       const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
       if (error || !data.user) {
-        return { ok: false, error: error?.message || 'بيانات الدخول غير صحيحة' };
+        logSupabaseError('signInUnified', error);
+        return { ok: false, error: formatSupabaseError(error, 'بيانات الدخول غير صحيحة') };
       }
       const res = await resolveSupabaseUser(data.user, true);
       if (!res) {
@@ -2593,7 +2732,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         return { ok: true };
       }
       const { error } = await supabase.auth.signInWithOtp({ phone });
-      if (error) return { ok: false, error: error.message };
+      if (error) {
+        logSupabaseError('signInWithPhoneOtp', error);
+        return { ok: false, error: formatSupabaseError(error, 'تعذر إرسال رمز التحقق') };
+      }
       return { ok: true };
     },
     [navigate, seedCatalogForShop, shops, toast]
@@ -2649,55 +2791,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       options: { redirectTo },
     });
     if (error) {
-      return { ok: false, error: error.message };
-    }
-    return { ok: true };
-  }, [navigate, seedCatalogForShop, toast]);
-
-  const signInWithApple = useCallback(async () => {
-    if (!supabase) {
-      const newShopId = 'shop-' + Date.now();
-      const trialEndsAt = new Date(Date.now() + 14 * 86400000).toISOString();
-      const slug = makeSlug('apple-optics');
-      const newShop: Shop = {
-        id: newShopId,
-        name: 'متجر Apple التجريبي',
-        ownerName: 'تاجر Apple',
-        ownerEmail: 'merchant.apple@icloud.com',
-        city: 'القاهرة',
-        slug,
-        plan: 'أساسية',
-        days: 14,
-        trialEndsAt,
-        status: 'trial',
-        exp: 'تجربة 14 يوماً',
-        price: 600,
-        color: '#0284C7',
-        wa: '01001234567',
-        logo: '👓',
-      };
-      setShops((a) => [newShop, ...a]);
-      await seedCatalogForShop(newShopId, false);
-      setExtraShops((x) => x + 1);
-      setActiveShopSlug(slug);
-      setSession({
-        userId: 'apple-preview-' + Date.now(),
-        email: 'merchant.apple@icloud.com',
-        role: 'merchant',
-        shopId: newShopId,
-      });
-      navigate('/merchant');
-      toast('تم تسجيل الدخول بحساب Apple وتفعيل 14 يوماً تجريبية مجاناً ✓');
-      return { ok: true };
-    }
-
-    const redirectTo = `${window.location.origin}/merchant`;
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'apple',
-      options: { redirectTo },
-    });
-    if (error) {
-      return { ok: false, error: error.message };
+      logSupabaseError('signInWithGoogle', error);
+      return { ok: false, error: formatSupabaseError(error, 'تعذر تسجيل الدخول بحساب Google') };
     }
     return { ok: true };
   }, [navigate, seedCatalogForShop, toast]);
@@ -2780,7 +2875,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         },
       });
       if (error || !authData.user) {
-        return { ok: false, error: error?.message || 'تعذّر إنشاء الحساب' };
+        logSupabaseError('registerMerchant', error);
+        return { ok: false, error: formatSupabaseError(error, 'تعذّر إنشاء الحساب') };
       }
 
       return {
@@ -2795,6 +2891,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     if (supabase) await supabase.auth.signOut();
     sessionRef.current = null;
     setSession(null);
+    setAdminPreviewShopId(null);
+    setDemoShop(null);
     clearAllQueryCache();
     navigate('/');
     toast('تم تسجيل الخروج ✓');
@@ -2805,7 +2903,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       const optimized = await optimizeImageForUpload(blob, { extHint: ext, maxWidth: 1600, quality: 0.8 });
       const finalBlob = optimized.blob;
       const finalExt = optimized.ext || ext;
-      if (supabase && session) {
+      if (supabase && sessionRef.current?.userId) {
         const cleanFolder = folder.replace(/^\/+|\/+$/g, '');
         const path = `${cleanFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${finalExt}`;
         const { error } = await supabase.storage.from('optiverse-assets').upload(path, finalBlob, {
@@ -2817,6 +2915,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           const { data } = supabase.storage.from('optiverse-assets').getPublicUrl(path);
           return data.publicUrl;
         }
+        logSupabaseError('uploadAssetToStorage', error);
       }
       return new Promise((resolve) => {
         const reader = new FileReader();
@@ -2824,7 +2923,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         reader.readAsDataURL(finalBlob);
       });
     },
-    [session]
+    []
   );
 
   const uploadRxPrescriptionToStorage = useCallback(
@@ -2844,7 +2943,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           contentType,
         });
         if (error) {
-          throw new Error(error.message || 'تعذر رفع ملف الكشف الطبي');
+          logSupabaseError('uploadRxPrescriptionToStorage', error);
+          throw new Error(formatSupabaseError(error, 'تعذر رفع ملف الكشف الطبي'));
         }
         return `optiverse-rx://${path}`;
       }
@@ -2873,10 +2973,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         });
       }
       setShops((a) => a.map((s) => (s.id === shopId ? { ...s, ...patch } : s)));
+      setDemoShop((prev) => (prev && prev.id === shopId ? { ...prev, ...patch } : prev));
       invalidateCache('shops:');
       invalidateCache('admin-stats:');
-      if (supabase) {
-        const adminActing = isAdminRole(session?.role);
+      if (supabase && sessionRef.current?.userId) {
+        const adminActing = isAdminRole(sessionRef.current?.role);
         const payload: Record<string, any> = {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
           ...(patch.ownerName !== undefined ? { owner_name: patch.ownerName } : {}),
@@ -2917,7 +3018,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             : {}),
         };
         if (Object.keys(payload).length > 0) {
-          await supabase.from('shops').update(payload).eq('id', shopId);
+          const { error } = await supabase.from('shops').update(payload).eq('id', shopId);
+          if (error) {
+            logSupabaseError('updateShop:core', error);
+            toast(formatSupabaseError(error, 'تعذر تحديث بيانات المتجر'));
+          }
         }
         if (
           patch.themeKey !== undefined ||
@@ -2942,7 +3047,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           patch.promoBannerText !== undefined
         ) {
           try {
-            await supabase
+            const { error: extErr } = await supabase
               .from('shops')
               .update({
                 ...(patch.themeKey !== undefined ? { theme_key: patch.themeKey } : {}),
@@ -2993,13 +3098,16 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
                   : {}),
               })
               .eq('id', shopId);
-          } catch {
-            // Optional columns may not exist yet in older Supabase schemas
+            if (extErr) {
+              logSupabaseError('updateShop:extended', extErr);
+            }
+          } catch (err) {
+            logSupabaseError('updateShop:extendedCatch', err);
           }
         }
       }
     },
-    [session?.role]
+    [toast]
   );
 
   const saveShopLensConfigs = useCallback(
@@ -3058,8 +3166,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       invalidateCache('settings:');
       invalidateCache('plans:');
       await logAudit('تحديث إعدادات المنصة', 'تحديث الأسعار والصلاحيات العامة للمنصة');
-      if (supabase) {
-        await supabase.from('platform_settings').upsert({
+      if (supabase && sessionRef.current?.userId && isAdminRole(sessionRef.current?.role)) {
+        const { error: psErr } = await supabase.from('platform_settings').upsert({
           id: 'default',
           enable_prescription_lenses: syncedLensesFlag,
           allow_merchant_lens_branding_toggle: next.allowMerchantLensBrandingToggle,
@@ -3074,6 +3182,10 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           sponsored_suppliers: next.sponsoredSuppliers,
           updated_at: new Date().toISOString(),
         });
+        if (psErr) {
+          logSupabaseError('savePlatformSettings', psErr);
+          toast(formatSupabaseError(psErr, 'تعذر حفظ إعدادات المنصة'));
+        }
         if (
           patch.enableStoresDirectory !== undefined ||
           patch.landingPreviewFrames !== undefined ||
@@ -3082,7 +3194,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           patch.officialLensBrands !== undefined
         ) {
           try {
-            await supabase
+            const { error: psExtErr } = await supabase
               .from('platform_settings')
               .update({
                 enable_stores_directory: Boolean(next.enableStoresDirectory),
@@ -3091,13 +3203,14 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
                 official_lens_brands: next.officialLensBrands || DEFAULT_OFFICIAL_LENS_BRANDS,
               })
               .eq('id', 'default');
-          } catch {
-            // Optional columns may not exist yet in older Supabase schemas
+            if (psExtErr) logSupabaseError('savePlatformSettings:extended', psExtErr);
+          } catch (err) {
+            logSupabaseError('savePlatformSettings:extendedCatch', err);
           }
         }
       }
     },
-    [logAudit, platformSettings]
+    [logAudit, platformSettings, toast]
   );
 
   const addShopManual = useCallback(
@@ -3156,8 +3269,9 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
       if (supabase) {
         const { data: authUserRes, error: authErr } = await supabase.auth.getUser();
-        if (authErr || !authUserRes.user) {
-          throw new Error('يجب تسجيل الدخول أولاً لإنشاء متجر');
+        if (authErr || !authUserRes.user || !isAdminRole(sessionRef.current?.role)) {
+          if (authErr) logSupabaseError('addShopManual:auth', authErr);
+          throw new Error('يجب تسجيل الدخول كأدمن لإنشاء متجر يدوياً');
         }
 
         const { data: shopRow, error: shopErr } = await supabase
@@ -3181,7 +3295,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           .single();
 
         if (shopErr || !shopRow) {
-          throw new Error(shopErr?.message || 'تعذّر إنشاء المحل في قاعدة البيانات');
+          logSupabaseError('addShopManual:insert', shopErr);
+          throw new Error(formatSupabaseError(shopErr, 'تعذّر إنشاء المحل في قاعدة البيانات'));
         }
 
         if (shopRow?.id) {
@@ -3205,8 +3320,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       const nextPlans = plans.map((x) => (x.id === plan.id ? plan : x));
       setPlans(nextPlans);
       await savePlatformSettings({ plans: nextPlans });
-      if (supabase) {
-        await supabase.from('plans').upsert({
+      if (supabase && sessionRef.current?.userId && isAdminRole(sessionRef.current?.role)) {
+        const { error } = await supabase.from('plans').upsert({
           id: plan.id,
           tier_key: plan.tierKey,
           name: plan.name,
@@ -3219,9 +3334,13 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           is_active: plan.on,
           features: plan.feats,
         });
+        if (error) {
+          logSupabaseError('savePlan', error);
+          toast(formatSupabaseError(error, 'تعذر حفظ الباقة'));
+        }
       }
     },
-    [plans, savePlatformSettings]
+    [plans, savePlatformSettings, toast]
   );
 
   const recordPayment = useCallback(
@@ -3257,8 +3376,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         `${shopName} — ${amount} ج.م عبر ${method}${referenceNo ? ` (مرجع: ${referenceNo})` : ''}`,
         shopId
       );
-      if (supabase) {
-        await supabase.from('payments').insert({
+      if (supabase && sessionRef.current?.userId && isAdminRole(sessionRef.current?.role)) {
+        const { error } = await supabase.from('payments').insert({
           invoice_no: invNo,
           shop_id: shopId || null,
           shop_name: shopName,
@@ -3267,11 +3386,15 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           reference_no: referenceNo?.trim() || null,
           status,
         });
+        if (error) {
+          logSupabaseError('recordPayment', error);
+          toast(formatSupabaseError(error, 'تعذر تسجيل الدفع في قاعدة البيانات'));
+        }
         invalidateCache('payments:');
         invalidateCache('admin-stats:');
       }
     },
-    [logAudit]
+    [logAudit, toast]
   );
 
   const addProduct = useCallback(
@@ -3432,11 +3555,12 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           insRes = await supabase.from('products').insert(extPayload).select('id').single();
         }
         if (insRes.error) {
+          logSupabaseError('addProduct', insRes.error);
           const errMsg = insRes.error.message || '';
           if (errMsg.includes('PENDING_PRODUCT_LIMIT') || errMsg.includes('3 products') || errMsg.includes('معلقة')) {
             throw new Error('لا يمكن إضافة أكثر من 3 منتجات في الباقة المعلقة بانتظار تفعيل الإدارة. يرجى انتظار التفعيل أو التواصل مع الدعم.');
           }
-          throw new Error(errMsg || 'تعذر حفظ المنتج');
+          throw new Error(formatSupabaseError(insRes.error, 'تعذر حفظ المنتج'));
         }
         const inserted = insRes.data;
 
@@ -3842,11 +3966,15 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       setProducts((a) => a.filter((x) => x.id !== found.id));
       await logAudit('حذف نظارة بالكود', `حذف ${found.name} (${found.code}) بعد البيع`, shopId);
 
-      if (supabase) {
-        await supabase
+      if (supabase && sessionRef.current?.userId) {
+        const { error: delErr } = await supabase
           .from('products')
           .update({ is_deleted: true, deleted_at: new Date().toISOString() })
           .eq('id', found.id);
+        if (delErr) {
+          logSupabaseError('softDeleteProductByCode', delErr);
+          return { ok: false, error: formatSupabaseError(delErr, 'تعذر حذف النظارة') };
+        }
         invalidateCache('products:');
         invalidateCache('admin-stats:');
       }
@@ -3862,16 +3990,20 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       if (target) {
         await logAudit('حذف نظارة', `حذف ${target.name} (${target.code})`, target.shopId);
       }
-      if (supabase) {
-        await supabase
+      if (supabase && sessionRef.current?.userId) {
+        const { error } = await supabase
           .from('products')
           .update({ is_deleted: true, deleted_at: new Date().toISOString() })
           .eq('id', productId);
+        if (error) {
+          logSupabaseError('softDeleteProductById', error);
+          toast(formatSupabaseError(error, 'تعذر حذف النظارة'));
+        }
         invalidateCache('products:');
         invalidateCache('admin-stats:');
       }
     },
-    [products, logAudit]
+    [products, logAudit, toast]
   );
 
   const updateProductDiscount = useCallback(
@@ -3881,12 +4013,16 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       if (target) {
         await logAudit('تعديل خصم', `تطبيق خصم ${disc}% على ${target.name}`, target.shopId);
       }
-      if (supabase) {
-        await supabase.from('products').update({ discount_pct: disc }).eq('id', productId);
+      if (supabase && sessionRef.current?.userId) {
+        const { error } = await supabase.from('products').update({ discount_pct: disc }).eq('id', productId);
+        if (error) {
+          logSupabaseError('updateProductDiscount', error);
+          toast(formatSupabaseError(error, 'تعذر تحديث الخصم'));
+        }
         invalidateCache('products:');
       }
     },
-    [products, logAudit]
+    [products, logAudit, toast]
   );
 
   const addProductReview = useCallback(
@@ -3961,11 +4097,15 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         `${kind}: ${item.name} (${item.price} ج.م)`,
         shopId
       );
-      if (!supabase) return;
+      if (!supabase || !sessionRef.current?.userId) return;
       if (op === 'delete') {
-        await supabase.from(table).delete().eq('shop_id', shopId).eq('id', item.id);
+        const { error } = await supabase.from(table).delete().eq('shop_id', shopId).eq('id', item.id);
+        if (error) {
+          logSupabaseError(`syncCatalogItem:delete:${table}`, error);
+          toast(formatSupabaseError(error, 'تعذر حذف العنصر من الكتالوج'));
+        }
       } else {
-        await supabase.from(table).upsert({
+        const { error } = await supabase.from(table).upsert({
           id: item.id,
           shop_id: shopId,
           name_ar: item.name,
@@ -3975,10 +4115,14 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           discount_pct: item.disc || 0,
           is_active: item.on !== false,
         });
+        if (error) {
+          logSupabaseError(`syncCatalogItem:upsert:${table}`, error);
+          toast(formatSupabaseError(error, 'تعذر حفظ عنصر الكتالوج'));
+        }
       }
       invalidateCache(`catalog:${shopId}`);
     },
-    [logAudit]
+    [logAudit, toast]
   );
 
   const addCrmCustomer = useCallback(async (input: Omit<CrmCustomer, 'id'>): Promise<CrmCustomer> => {
@@ -4006,7 +4150,9 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         ...(rec.reviewComment !== undefined ? { review_comment: rec.reviewComment } : {}),
       });
       if (res.error) {
-        await supabase.from('crm_customers').insert(baseRow);
+        logSupabaseError('addCrmCustomer:ext', res.error);
+        const fallbackRes = await supabase.from('crm_customers').insert(baseRow);
+        if (fallbackRes.error) logSupabaseError('addCrmCustomer:base', fallbackRes.error);
       }
       invalidateCache('crm:');
       invalidateCache('admin-stats:');
@@ -4024,7 +4170,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         return { ...c, recall12mSentAt: now };
       })
     );
-    if (supabase) {
+    if (supabase && sessionRef.current?.userId) {
       try {
         const colPatch =
           type === 'review'
@@ -4032,10 +4178,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             : type === '6m'
             ? { recall_6m_sent_at: now }
             : { recall_12m_sent_at: now };
-        await supabase.from('crm_customers').update(colPatch).eq('id', id);
+        const { error } = await supabase.from('crm_customers').update(colPatch).eq('id', id);
+        if (error) logSupabaseError('markCrmRecallSent', error);
         invalidateCache('crm:');
-      } catch {
-        // Optional column fallback
+      } catch (err) {
+        logSupabaseError('markCrmRecallSent:catch', err);
       }
     }
   }, []);
@@ -4069,7 +4216,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             };
           })
         );
-        if (supabase) {
+        if (supabase && sessionRef.current?.userId) {
           for (const mp of matchedProds) {
             const nextStock = Math.max(0, (mp.stock !== undefined ? mp.stock : 1) - 1);
             const nextCalib = { ...(mp.modelCalibration || {}), stock: nextStock };
@@ -4101,7 +4248,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         });
       }
       if (supabase) {
-        await supabase.from('inquiries').insert({
+        const { error: inqErr } = await supabase.from('inquiries').insert({
           ref_code: q.id,
           shop_id: q.shopId,
           kind: q.kind,
@@ -4125,6 +4272,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           stage: q.stage || 'review',
           payment_method: q.pay || null,
         });
+        if (inqErr) logSupabaseError('addInquiry', inqErr);
         invalidateCache('inquiries:');
         invalidateCache('products:');
         invalidateCache('admin-stats:');
@@ -4150,8 +4298,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
           });
         });
       }
-      if (supabase) {
-        await supabase
+      if (supabase && sessionRef.current?.userId) {
+        const { error } = await supabase
           .from('inquiries')
           .update({
             ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -4164,11 +4312,15 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
             ...(patch.price !== undefined ? { initial_price: patch.price } : {}),
           })
           .eq('ref_code', id);
+        if (error) {
+          logSupabaseError('updateInquiry', error);
+          toast(formatSupabaseError(error, 'تعذر تحديث الطلب'));
+        }
         invalidateCache('inquiries:');
         invalidateCache('crm:');
       }
     },
-    [inq]
+    [inq, toast]
   );
 
   const enterShopAsMerchant = useCallback(
@@ -4189,59 +4341,81 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     [loadShopAdminContext, navigate, session, toast]
   );
 
+  const loadAdminDemoStore = useCallback(async (): Promise<Shop | null> => {
+    if (!supabase) {
+      const demo = shopsRef.current.find((s) => s.isDemoAdminStore) || null;
+      if (demo) setDemoShop(demo);
+      return demo;
+    }
+    if (!sessionRef.current?.userId || !isAdminRole(sessionRef.current?.role)) {
+      return null;
+    }
+    try {
+      const res = await cachedQuery('shops:demo_admin', async () => {
+        const r = await supabase!
+          .from('shops')
+          .select(SHOP_DETAIL_COLS)
+          .eq('is_demo_admin_store', true)
+          .maybeSingle();
+        if (r.error) logSupabaseError('loadAdminDemoStore', r.error);
+        return r;
+      });
+      if (res.error) {
+        throw res.error;
+      }
+      if (res.data) {
+        const mapped = mapDbShopRow(res.data);
+        setDemoShop(mapped);
+        setShops((prev) => [mapped, ...prev.filter((s) => s.id !== mapped.id)]);
+        return mapped;
+      }
+      return null;
+    } catch (err) {
+      logSupabaseError('loadAdminDemoStore', err);
+      throw err;
+    }
+  }, []);
+
   const switchToAdminDemoStore = useCallback(async () => {
     if (!supabase) {
-      const demoShop = shops.find((s) => s.isDemoAdminStore) || shops[0];
-      if (demoShop) {
-        setAdminPreviewShopId(demoShop.id);
-        setActiveShopSlug(demoShop.slug);
+      const demo = demoShop || shops.find((s) => s.isDemoAdminStore) || shops[0];
+      if (demo) {
+        setDemoShop(demo);
+        setAdminPreviewShopId(demo.id);
+        setActiveShopSlug(demo.slug);
         navigate('/merchant');
         toast('🧪 تم الدخول لوضع معاينة متجر الديمو');
         return;
       }
-      toast('لا يوجد متجر ديمو');
+      toast('لا يوجد متجر ديمو مسجل في النظام');
       return;
     }
 
     try {
-      const { data, error } = await supabase
-        .from('shops')
-        .select('id, slug, name, status, is_demo_admin_store')
-        .eq('is_demo_admin_store', true)
-        .maybeSingle();
+      let target: Shop | null = demoShop;
+      if (!target) {
+        target = await loadAdminDemoStore();
+      }
+      if (!target && shopsRef.current.length) {
+        target = shopsRef.current.find((s) => s.isDemoAdminStore) || null;
+      }
 
-      if (error) {
-        console.error('Error fetching demo store:', error);
-        toast('حدث خطأ أثناء البحث عن متجر الديمو');
+      if (!target) {
+        toast('لا يوجد متجر ديمو مسجل في النظام');
         return;
       }
 
-      if (data) {
-        const mapped = mapDbShopRow(data);
-        setShops((prev) => [mapped, ...prev.filter((s) => s.id !== mapped.id)]);
-        setAdminPreviewShopId(mapped.id);
-        setActiveShopSlug(mapped.slug);
-        await loadShopAdminContext(mapped.id);
-        navigate('/merchant');
-        toast('🧪 تم الدخول لوضع معاينة متجر الديمو');
-        return;
-      }
-
-      const localDemo = shops.find((s) => s.isDemoAdminStore);
-      if (localDemo) {
-        setAdminPreviewShopId(localDemo.id);
-        setActiveShopSlug(localDemo.slug);
-        navigate('/merchant');
-        toast('🧪 تم الدخول لوضع معاينة متجر الديمو');
-        return;
-      }
-
-      toast('لا يوجد متجر ديمو');
+      setDemoShop(target);
+      setAdminPreviewShopId(target.id);
+      setActiveShopSlug(target.slug);
+      await loadShopAdminContext(target.id);
+      navigate('/merchant');
+      toast('🧪 تم الدخول لوضع معاينة متجر الديمو');
     } catch (err) {
-      console.error('Unexpected error fetching demo store:', err);
-      toast('حدث خطأ، حاول مرة أخرى');
+      logSupabaseError('switchToAdminDemoStore', err);
+      toast(formatSupabaseError(err, 'تعذر فتح متجر الديمو حالياً'));
     }
-  }, [loadShopAdminContext, navigate, shops, toast]);
+  }, [demoShop, loadAdminDemoStore, loadShopAdminContext, navigate, shops, toast]);
 
   const exitAdminPreview = useCallback(() => {
     setAdminPreviewShopId(null);
@@ -4305,7 +4479,6 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         signInWithSupabase,
         signInUnified,
         signInWithGoogle,
-        signInWithApple,
         signInWithPhoneOtp,
         registerMerchant,
         signOut,
@@ -4381,6 +4554,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         fetchAdminAuditLogsPage,
         fetchAdminStatsSummary,
         loadShopAdminContext,
+        demoShop,
+        loadAdminDemoStore,
         adminPreviewShopId,
         exitAdminPreview,
       }}

@@ -234,12 +234,24 @@ export async function fetchShopLiveAnalytics(
   }
 
   try {
+    const { data: sessData } = await supabase.auth.getSession();
+    if (!sessData?.session?.user) {
+      return summarizeDaysMap(local.days, products);
+    }
+
     const { data, error } = await supabase
       .from('shop_daily_analytics')
       .select('stat_date, visits_count, tryons_count, shares_count, frame_tryons')
       .eq('shop_id', shopId);
 
     if (error || !Array.isArray(data)) {
+      if (error) {
+        console.error('[Supabase Error] fetchShopLiveAnalytics', {
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+        });
+      }
       return summarizeDaysMap(local.days, products);
     }
 

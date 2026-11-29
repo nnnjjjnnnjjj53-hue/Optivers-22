@@ -3,8 +3,10 @@ import { DEFAULT_LANDING_PREVIEW_FRAMES, TYPES } from '../data/seed';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   AdminStatsSummary,
+  formatSupabaseError,
   getShopDaysLeft,
   isAdminRole,
+  logSupabaseError,
   useOptiVerse,
 } from '../services/optiverseStore';
 import {
@@ -278,12 +280,16 @@ export function AdminPage() {
   >([]);
 
   useEffect(() => {
-    if (!supabase || !isAdminRole(session?.role)) return;
+    if (!supabase || !session?.userId || !isAdminRole(session?.role)) return;
     supabase
       .from('shop_daily_analytics')
       .select('stat_date, visits_count, tryons_count, shares_count')
       .then(
-        ({ data }) => {
+        ({ data, error }) => {
+          if (error) {
+            logSupabaseError('AdminPage:shop_daily_analytics', error);
+            return;
+          }
           if (Array.isArray(data)) {
             setDailyAnalyticsRows(
               data.map((r) => ({
@@ -295,19 +301,27 @@ export function AdminPage() {
             );
           }
         },
-        () => {}
+        (err) => {
+          logSupabaseError('AdminPage:shop_daily_analytics:catch', err);
+        }
       );
-  }, [session?.role, sec]);
+  }, [session?.userId, session?.role, sec]);
 
   useEffect(() => {
-    if (!supabase || !isAdminRole(session?.role)) return;
+    if (!supabase || !session?.userId || !isAdminRole(session?.role)) return;
     supabase.auth.mfa
       .listFactors()
-      .then(({ data }) => {
+      .then(({ data, error }) => {
+        if (error) {
+          logSupabaseError('AdminPage:mfa.listFactors', error);
+          return;
+        }
         const verified = data?.totp?.some((f) => f.status === 'verified');
         setMfaEnrolled(Boolean(verified));
       })
-      .catch(() => {});
+      .catch((err) => {
+        logSupabaseError('AdminPage:mfa.listFactors:catch', err);
+      });
   }, [session?.role, session?.userId]);
 
   useEffect(() => {
@@ -841,8 +855,8 @@ export function AdminPage() {
           } else if (msg.includes('CANNOT_DELETE_DEMO_ADMIN_STORE')) {
             toast('لا يمكن حذف المتجر التجريبي الخاص بالإدارة');
           } else {
-            toast('حصل خطأ، حاول تاني');
-            console.error('Error deleting shop via admin_delete_shop:', error);
+            logSupabaseError('AdminPage:admin_delete_shop', error);
+            toast(formatSupabaseError(error, 'تعذّر حذف المحل، حاول مرة أخرى'));
           }
           return;
         }
@@ -858,8 +872,8 @@ export function AdminPage() {
       setShopToDelete(null);
       setDeleteConfirmInput('');
     } catch (err) {
-      console.error('Unexpected error in handleConfirmDeleteShop:', err);
-      toast('حصل خطأ، حاول تاني');
+      logSupabaseError('AdminPage:handleConfirmDeleteShop', err);
+      toast(formatSupabaseError(err, 'تعذّر حذف المحل، حاول مرة أخرى'));
     } finally {
       setIsDeletingShop(false);
     }
@@ -886,8 +900,8 @@ export function AdminPage() {
             exp: 'مفعل (شهر)',
           });
         } else {
-          console.error('[admin_activate_shop] RPC error:', error);
-          toast('تعذّر تفعيل المحل، حاول مرة أخرى');
+          logSupabaseError('AdminPage:admin_activate_shop', error);
+          toast(formatSupabaseError(error, 'تعذّر تفعيل المحل، حاول مرة أخرى'));
           return;
         }
       } else {

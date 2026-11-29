@@ -534,7 +534,12 @@ async function findSharedCacheMatch(params: {
   phash?: unknown;
   keepLensBranding: boolean;
   isPatterned?: boolean;
+  isAuthenticated?: boolean;
 }): Promise<{ exact: SharedCacheEntry | null; solidTemplate: SharedCacheEntry | null }> {
+  // Only authenticated users can read from shared_eyewear_cache; anonymous visitors ignore without error
+  if (params.isAuthenticated === false) {
+    return { exact: null, solidTemplate: null };
+  }
   const keys = buildSharedCacheKeys(params);
   if (!keys.primaryKey && !keys.phashKey) return { exact: null, solidTemplate: null };
 
@@ -1205,6 +1210,7 @@ export function createEyewearServerApp() {
         phash: body.phash,
         keepLensBranding,
         isPatterned,
+        isAuthenticated: Boolean(ctx.userId),
       });
 
       if (cacheMatch.exact && (cacheMatch.exact.frontCatalogPath || cacheMatch.exact.imagePath)) {
@@ -1368,6 +1374,7 @@ export function createEyewearServerApp() {
                 phash: current.phash,
                 keepLensBranding,
                 isPatterned: Boolean(current.isPatterned),
+                isAuthenticated: Boolean(ctx.userId),
               });
 
               if (cacheMatch.exact && (cacheMatch.exact.frontCatalogPath || cacheMatch.exact.imagePath)) {

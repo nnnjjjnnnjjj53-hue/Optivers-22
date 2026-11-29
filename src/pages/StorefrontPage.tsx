@@ -113,6 +113,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   const queryParams = new URLSearchParams(queryString);
   const isMerchantPreview = queryParams.get('preview') === 'merchant';
   const isPendingBlocked = Boolean(shop && !shop.isDemoAdminStore && shop.status === 'pending');
+  const isUnavailableBlocked = !shop || (!isMerchantPreview && (shop.status === 'paused' || shop.status === 'expired'));
 
   useEffect(() => {
     if (isPendingBlocked) {
@@ -120,54 +121,6 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
       navigate('/');
     }
   }, [isPendingBlocked, navigate, toast]);
-
-  if (isPendingBlocked) {
-    return (
-      <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-slate-950 text-white" dir="rtl">
-        <div className="max-w-md w-full bg-slate-900 border border-amber-500/30 p-8 rounded-3xl shadow-2xl text-center space-y-6">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/10 border border-amber-400/30 flex items-center justify-center text-3xl">
-            ⏳
-          </div>
-          <div className="space-y-2">
-            <h2 className="text-xl font-extrabold text-amber-300">المتجر غير مفعّل حتى تأكيد الإدارة</h2>
-            <p className="text-xs text-slate-300 opacity-90 leading-relaxed">
-              هذا المتجر قيد المراجعة الإدارية حالياً ولا يمكن معاينته أو تصفحه قبل التفعيل.
-            </p>
-          </div>
-          <button
-            onClick={() => navigate('/')}
-            className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm transition-all cursor-pointer shadow-lg shadow-amber-500/20"
-          >
-            العودة للرئيسية
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!shop || (!isMerchantPreview && (shop.status === 'paused' || shop.status === 'expired'))) {
-    return (
-      <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-slate-950 text-white" dir="rtl">
-        <div className="max-w-md w-full bg-slate-900 border border-amber-500/30 p-8 rounded-3xl shadow-2xl text-center space-y-6">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/10 border border-amber-400/30 flex items-center justify-center text-3xl">
-            👓
-          </div>
-          <div className="space-y-2">
-            <h2 className="text-xl font-extrabold text-amber-300">هذا المتجر غير متاح حاليًا</h2>
-            <p className="text-xs text-slate-300 opacity-90 leading-relaxed">
-              عذراً، هذا المتجر غير مفعل حالياً أو قيد المراجعة الإدارية، أو انتهت صلاحية اشتراكه. يرجى التواصل مع إدارة المحل أو المنصة لمزيد من التفاصيل.
-            </p>
-          </div>
-          <button
-            onClick={() => navigate('/')}
-            className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm transition-all cursor-pointer shadow-lg shadow-amber-500/20"
-          >
-            العودة للرئيسية ودليل المتاجر ⟳
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   const storeTradeName = (shop?.name || '').trim() || 'متجر البصريات';
   const theme = resolveStoreTheme(shop?.themeKey, shop?.color);
@@ -300,7 +253,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
 
   useEffect(() => {
     const targetShopId = shop?.id;
-    if (!targetShopId || isPendingBlocked) return;
+    if (!targetShopId || isPendingBlocked || isUnavailableBlocked) return;
     let cancelled = false;
     setPagedLoading(true);
     setPagedError(null);
@@ -328,7 +281,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     return () => {
       cancelled = true;
     };
-  }, [shop?.id, isPendingBlocked, debouncedSearch, serverCat, pagedRetryNonce, fetchStorefrontProductsPage]);
+  }, [shop?.id, isPendingBlocked, isUnavailableBlocked, debouncedSearch, serverCat, pagedRetryNonce, fetchStorefrontProductsPage]);
 
   const handleLoadMoreStoreProducts = useCallback(async () => {
     if (!shop?.id || pagedLoadingMore || !pagedHasMore) return;
@@ -364,10 +317,10 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   }, [shop?.id, pagedLoadingMore, pagedHasMore, pagedPage, debouncedSearch, serverCat, fetchStorefrontProductsPage]);
 
   useEffect(() => {
-    if (shop?.id && !isMerchantPreview) {
+    if (shop?.id && !isMerchantPreview && !isPendingBlocked && !isUnavailableBlocked) {
       recordStoreVisit(shop.id);
     }
-  }, [shop?.id, isMerchantPreview]);
+  }, [shop?.id, isMerchantPreview, isPendingBlocked, isUnavailableBlocked]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !slug) return;
@@ -497,7 +450,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
 
   // Dynamic Local SEO: title, meta description, OpenGraph, canonical URL, and Schema.org Optician JSON-LD
   useEffect(() => {
-    if (!shop || typeof document === 'undefined') return;
+    if (!shop || isPendingBlocked || isUnavailableBlocked || typeof document === 'undefined') return;
 
     const prevTitle = document.title;
     const locationLabel = shop.governorate || shop.city || 'مصر';
@@ -597,8 +550,58 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     shop?.mapsUrl,
     shop?.logo,
     isImageLogo,
+    isPendingBlocked,
+    isUnavailableBlocked,
     route,
   ]);
+
+  if (isPendingBlocked) {
+    return (
+      <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-slate-950 text-white" dir="rtl">
+        <div className="max-w-md w-full bg-slate-900 border border-amber-500/30 p-8 rounded-3xl shadow-2xl text-center space-y-6">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/10 border border-amber-400/30 flex items-center justify-center text-3xl">
+            ⏳
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-extrabold text-amber-300">المتجر غير مفعّل حتى تأكيد الإدارة</h2>
+            <p className="text-xs text-slate-300 opacity-90 leading-relaxed">
+              هذا المتجر قيد المراجعة الإدارية حالياً ولا يمكن معاينته أو تصفحه قبل التفعيل.
+            </p>
+          </div>
+          <button
+            onClick={() => navigate('/')}
+            className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm transition-all cursor-pointer shadow-lg shadow-amber-500/20"
+          >
+            العودة للرئيسية
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (isUnavailableBlocked) {
+    return (
+      <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-slate-950 text-white" dir="rtl">
+        <div className="max-w-md w-full bg-slate-900 border border-amber-500/30 p-8 rounded-3xl shadow-2xl text-center space-y-6">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/10 border border-amber-400/30 flex items-center justify-center text-3xl">
+            👓
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-extrabold text-amber-300">هذا المتجر غير متاح حاليًا</h2>
+            <p className="text-xs text-slate-300 opacity-90 leading-relaxed">
+              عذراً، هذا المتجر غير مفعل حالياً أو قيد المراجعة الإدارية، أو انتهت صلاحية اشتراكه. يرجى التواصل مع إدارة المحل أو المنصة لمزيد من التفاصيل.
+            </p>
+          </div>
+          <button
+            onClick={() => navigate('/')}
+            className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm transition-all cursor-pointer shadow-lg shadow-amber-500/20"
+          >
+            العودة للرئيسية ودليل المتاجر ⟳
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!shop) {
     return (

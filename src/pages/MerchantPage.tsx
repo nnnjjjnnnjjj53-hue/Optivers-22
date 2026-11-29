@@ -20,6 +20,7 @@ import {
 } from '../components/AsyncStateViews';
 import { ExamThumb, MiniGlasses } from '../components/GlassesGraphics';
 import { I } from '../components/Icons';
+import { LegalFooterLinks, MerchantSignupConsentNotice } from '../components/LegalFooterLinks';
 import { MerchantLensMatrixManager } from '../components/MerchantLensMatrixManager';
 import { PWAInstallButton } from '../components/PWAInstallPrompt';
 import { useDebouncedValue } from '../utils/queryCache';
@@ -847,7 +848,13 @@ export function MerchantPage() {
                 ? 'تسجيل الدخول'
                 : 'ابدأ تجربتك المجانية لمدة 14 يوماً'}
             </button>
+
+            {authMode === 'signup' && <MerchantSignupConsentNotice className="pt-1" />}
           </form>
+
+          <footer className="pt-3 border-t border-slate-200/80 text-center">
+            <LegalFooterLinks />
+          </footer>
         </div>
       </div>
     );
@@ -1012,7 +1019,13 @@ export function MerchantPage() {
             >
               {submittingOnboarding ? 'جاري إنشاء المحل...' : 'حفظ وبدء استخدام لوحة التاجر'}
             </button>
+
+            <MerchantSignupConsentNotice className="pt-1" />
           </form>
+
+          <footer className="pt-3 border-t border-slate-200/80 text-center">
+            <LegalFooterLinks />
+          </footer>
         </div>
       </div>
     );

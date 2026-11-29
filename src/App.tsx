@@ -9,6 +9,8 @@ const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default:
 const DirectoryPage = lazy(() => import('./pages/DirectoryPage').then((m) => ({ default: m.DirectoryPage })));
 const MerchantPage = lazy(() => import('./pages/MerchantPage').then((m) => ({ default: m.MerchantPage })));
 const StorefrontPage = lazy(() => import('./pages/StorefrontPage').then((m) => ({ default: m.StorefrontPage })));
+const PrivacyPolicyPage = lazy(() => import('./pages/LegalPages').then((m) => ({ default: m.PrivacyPolicyPage })));
+const TermsOfServicePage = lazy(() => import('./pages/LegalPages').then((m) => ({ default: m.TermsOfServicePage })));
 
 function AdminFloatingReturnBar() {
   const { session, route, navigate } = useOptiVerse();
@@ -133,6 +135,12 @@ function RouterView() {
   }
   if (path === '/merchant' || path.startsWith('/merchant/')) {
     return <MerchantPage />;
+  }
+  if (path === '/privacy' || path === '/privacy/') {
+    return <PrivacyPolicyPage />;
+  }
+  if (path === '/terms' || path === '/terms/') {
+    return <TermsOfServicePage />;
   }
 
   // Support clean SaaS routes: /s/[slug], /s/[slug]/f/[frameId], /s/[slug]/p/[frameId], and ?frame=[frameId]

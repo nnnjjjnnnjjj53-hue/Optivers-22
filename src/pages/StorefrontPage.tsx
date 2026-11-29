@@ -34,6 +34,7 @@ import {
 } from '../components/AsyncStateViews';
 import { Glasses, MiniGlasses, getCoatingStyle } from '../components/GlassesGraphics';
 import { I, ICON_PATHS } from '../components/Icons';
+import { LegalFooterLinks } from '../components/LegalFooterLinks';
 import { D, Egp, Empty, Modal, Pr, Stages, fmt, qBadge, waNum } from '../components/UiShared';
 import { optimizeImageForUpload } from '../utils/imageUploadOptimizer';
 import { useDebouncedValue } from '../utils/queryCache';
@@ -3019,6 +3020,18 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
             )}
           </div>
         )}
+
+        <footer className="mt-10 pt-5 pb-2 border-t border-slate-200/80 text-center text-[0.72rem] text-slate-500 space-y-1.5">
+          <div>
+            {storeTradeName} · مدعوم بواسطة{' '}
+            <span dir="ltr" className="inline-block font-bold text-[#0F172A]">
+              OptiVerse
+            </span>
+          </div>
+          <div>
+            <LegalFooterLinks />
+          </div>
+        </footer>
       </div>
 
       {/* Floating 2-Frame Comparison Bottom Bar */}

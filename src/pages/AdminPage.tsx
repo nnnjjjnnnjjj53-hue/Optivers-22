@@ -19,6 +19,7 @@ import {
   SponsoredSupplier,
 } from '../types';
 import { AdminLensMatrixManager } from '../components/AdminLensMatrixManager';
+import { LegalFooterLinks } from '../components/LegalFooterLinks';
 import {
   ArabicEmptyState,
   AsyncErrorBanner,
@@ -695,6 +696,10 @@ export function AdminPage() {
               </button>
             </form>
           )}
+
+          <footer className="pt-3 border-t border-slate-200/80 text-center">
+            <LegalFooterLinks />
+          </footer>
         </div>
       </div>
     );

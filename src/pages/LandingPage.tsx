@@ -4,6 +4,7 @@ import { isAdminRole, useOptiVerse } from '../services/optiverseStore';
 import { BillingCycle, LandingPreviewFrame } from '../types';
 import { MiniGlasses } from '../components/GlassesGraphics';
 import { I } from '../components/Icons';
+import { LegalFooterLinks } from '../components/LegalFooterLinks';
 import { fmt } from '../components/UiShared';
 
 const Hero3DEyewearCanvas = lazy(() => import('../components/Hero3DEyewearCanvas'));
@@ -627,25 +628,30 @@ export function LandingPage() {
         </div>
       </section>
 
-      <footer className="border-t border-[#E2E8F0] bg-white pt-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] px-4 text-center text-xs text-slate-500">
-        © 2026{' '}
-        <span dir="ltr" className="inline-block font-bold">
-          OptiVerse
-        </span>{' '}
-        — منصة محلات البصريات الذكية
-        {directoryEnabled && (
-          <>
-            {' '}
-            ·{' '}
-            <button
-              type="button"
-              className="inline-flex items-center min-h-[44px] px-2 text-[#0284C7] font-bold hover:underline cursor-pointer"
-              onClick={() => navigate('/stores')}
-            >
-              دليل المحلات المعتمدة
-            </button>
-          </>
-        )}
+      <footer className="border-t border-[#E2E8F0] bg-white pt-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] px-4 text-center text-xs text-slate-500 space-y-2">
+        <div>
+          © 2026{' '}
+          <span dir="ltr" className="inline-block font-bold">
+            OptiVerse
+          </span>{' '}
+          — منصة محلات البصريات الذكية
+          {directoryEnabled && (
+            <>
+              {' '}
+              ·{' '}
+              <button
+                type="button"
+                className="inline-flex items-center min-h-[44px] px-2 text-[#0284C7] font-bold hover:underline cursor-pointer"
+                onClick={() => navigate('/stores')}
+              >
+                دليل المحلات المعتمدة
+              </button>
+            </>
+          )}
+        </div>
+        <div>
+          <LegalFooterLinks />
+        </div>
       </footer>
 
       {/* Scroll-Aware Elevated 3-Column Fixed Bottom Pricing Bar + Golden Triple-Chevron Button (Guests Only) */}

@@ -2304,8 +2304,14 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         const isAdminPath = pathOnly.startsWith('/admin');
         const isMerchantPath = pathOnly.startsWith('/merchant');
         const isDirectoryPath = pathOnly.startsWith('/stores') || pathOnly.startsWith('/directory');
+        const isLegalPath =
+          pathOnly === '/privacy' ||
+          pathOnly === '/privacy/' ||
+          pathOnly === '/terms' ||
+          pathOnly === '/terms/';
         const isLandingPath = (pathOnly === '/' || pathOnly === '') && !queryShopSlug;
-        const isStorefrontPath = !isLandingPath && !isAdminPath && !isMerchantPath && !isDirectoryPath;
+        const isStorefrontPath =
+          !isLandingPath && !isAdminPath && !isMerchantPath && !isDirectoryPath && !isLegalPath;
 
         const storefrontSlug = pathOnly.startsWith('/s/')
           ? decodeURIComponent(pathOnly.slice(3).replace(/^\/+|\/+$/g, '').split('/')[0])

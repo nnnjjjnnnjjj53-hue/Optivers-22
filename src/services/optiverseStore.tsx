@@ -500,7 +500,6 @@ export interface StoreCtxValue {
     password: string
   ) => Promise<{ ok: boolean; role?: 'super_admin' | 'admin' | 'merchant'; error?: string; needsMfa?: boolean }>;
   signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
-  signInWithPhoneOtp: (phone: string) => Promise<{ ok: boolean; error?: string }>;
   registerMerchant: (opts: {
     email: string;
     password: string;
@@ -2790,73 +2789,6 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     [signInUnified]
   );
 
-  const signInWithPhoneOtp = useCallback(
-    async (rawPhone: string) => {
-      const phone = rawPhone.trim();
-      if (!phone || phone.length < 8) {
-        return { ok: false, error: 'أدخل رقم موبايل صحيح مع كود الدولة (مثال: +2010...)' };
-      }
-      if (!supabase) {
-        const matched = shops.find((s) => s.wa.replace(/\D/g, '').endsWith(phone.replace(/\D/g, '').slice(-9)));
-        if (matched) {
-          setActiveShopSlug(matched.slug);
-          setSession({
-            userId: 'local-phone-' + Date.now(),
-            email: matched.ownerEmail || '',
-            role: 'merchant',
-            shopId: matched.id,
-          });
-          navigate('/merchant');
-          toast(`تم تسجيل الدخول برقم ${phone} ✓`);
-          return { ok: true };
-        }
-        const newShopId = 'shop-' + Date.now();
-        const trialEndsAt = new Date(Date.now() + 14 * 86400000).toISOString();
-        const slug = makeSlug('phone-optics');
-        const newShop: Shop = {
-          id: newShopId,
-          name: 'متجر جديد',
-          ownerName: '',
-          city: 'القاهرة',
-          governorate: 'القاهرة',
-          onboardingCompleted: false,
-          enableDeliveryService: false,
-          slug,
-          plan: 'الأساسية',
-          planTier: 'basic',
-          days: 14,
-          trialEndsAt,
-          status: 'trial',
-          exp: 'تجربة 14 يوماً',
-          price: 599,
-          color: '#0284C7',
-          wa: phone,
-          logo: '👓',
-          aiCreditsLimit: 25,
-          aiCreditsUsed: 0,
-        };
-        setShops((a) => [newShop, ...a]);
-        await seedCatalogForShop(newShopId, false);
-        setActiveShopSlug(slug);
-        setSession({
-          userId: 'phone-preview-' + Date.now(),
-          email: '',
-          role: 'merchant',
-          shopId: newShopId,
-        });
-        navigate('/merchant');
-        return { ok: true };
-      }
-      const { error } = await supabase.auth.signInWithOtp({ phone });
-      if (error) {
-        logSupabaseError('signInWithPhoneOtp', error);
-        return { ok: false, error: formatSupabaseError(error, 'تعذر إرسال رمز التحقق') };
-      }
-      return { ok: true };
-    },
-    [navigate, seedCatalogForShop, shops, toast]
-  );
-
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     if (!supabase) return null;
     const { data } = await supabase.auth.getSession();
@@ -4633,7 +4565,6 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         signInWithSupabase,
         signInUnified,
         signInWithGoogle,
-        signInWithPhoneOtp,
         registerMerchant,
         signOut,
         getAccessToken,

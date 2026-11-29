@@ -167,7 +167,6 @@ export function MerchantPage() {
     signInWithGoogle,
     adminPreviewShopId,
     exitAdminPreview,
-    signInWithPhoneOtp,
     registerMerchant,
     signOut,
     platformSettings,
@@ -195,7 +194,7 @@ export function MerchantPage() {
     fetchMerchantCrmPage,
   } = useOptiVerse();
 
-  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'phone'>(() =>
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>(() =>
     route.includes('signup') ? 'signup' : 'login'
   );
   useEffect(() => {
@@ -205,7 +204,6 @@ export function MerchantPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [phoneLogin, setPhoneLogin] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [shopName, setShopName] = useState('');
   const [waPhone, setWaPhone] = useState('');
@@ -625,18 +623,6 @@ export function MerchantPage() {
     e.preventDefault();
     setAuthErr(null);
 
-    if (authMode === 'phone') {
-      setSubmitting(true);
-      const res = await signInWithPhoneOtp(phoneLogin.trim());
-      setSubmitting(false);
-      if (!res.ok) {
-        setAuthErr(res.error || 'تعذر إرسال رمز OTP');
-      } else {
-        toast('تم إرسال رمز التحقق إلى هاتفك ✓');
-      }
-      return;
-    }
-
     if (authMode === 'signup') {
       const trimmedShop = shopName.trim();
       if (trimmedShop.length < 2 || trimmedShop.length > 80) {
@@ -704,18 +690,14 @@ export function MerchantPage() {
               <span className="w-9 h-9 rounded-xl bg-[#0F172A] text-white flex items-center justify-center">
                 <I n="store" s={20} />
               </span>
-              {authMode === 'signup'
-                ? 'تجربة مجانية 14 يوماً'
-                : authMode === 'phone'
-                ? 'الدخول برقم الموبايل'
-                : 'تسجيل دخول التاجر'}
+              {authMode === 'signup' ? 'تجربة مجانية 14 يوماً' : 'تسجيل دخول التاجر'}
             </div>
             <button className="btn btn-g btn-sm" onClick={() => navigate('/')}>
               الرئيسية
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F8F9FA] border border-[#E2E8F0]">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F8F9FA] border border-[#E2E8F0]">
             <button
               type="button"
               onClick={() => setAuthMode('login')}
@@ -736,16 +718,6 @@ export function MerchantPage() {
             >
               تجربة 14 يوماً
             </button>
-            <button
-              type="button"
-              onClick={() => setAuthMode('phone')}
-              className={
-                'min-h-[44px] flex items-center justify-center py-2 px-1 rounded-lg text-xs font-bold cursor-pointer transition ' +
-                (authMode === 'phone' ? 'bg-[#0284C7] text-white shadow-sm' : 'text-slate-600 hover:text-[#0F172A]')
-              }
-            >
-              برقم الموبايل
-            </button>
           </div>
 
           {!isSupabaseConfigured && (
@@ -753,7 +725,7 @@ export function MerchantPage() {
               <div>
                 وضع المعاينة التفاعلية نشط. عند ربط <code className="font-mono font-bold">VITE_SUPABASE_URL</code> و{' '}
                 <code className="font-mono font-bold">VITE_SUPABASE_ANON_KEY</code> يتم التفعيل الكامل مع Supabase Auth
-                (Google · البريد الإلكتروني · OTP).
+                (Google · البريد الإلكتروني).
               </div>
               <button
                 type="button"
@@ -773,128 +745,104 @@ export function MerchantPage() {
             </div>
           )}
 
-          {authMode !== 'phone' && (
-            <>
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={handleGoogle}
-                  className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-white border border-[#E2E8F0] text-[#0F172A] font-bold text-sm hover:bg-slate-50 transition cursor-pointer shadow-xs"
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                    />
-                  </svg>
-                  المتابعة عبر حساب Google
-                </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleGoogle}
+              className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-white border border-[#E2E8F0] text-[#0F172A] font-bold text-sm hover:bg-slate-50 transition cursor-pointer shadow-xs"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+              المتابعة عبر حساب Google
+            </button>
+          </div>
 
-              </div>
-
-              <div className="flex items-center gap-3 text-xs text-slate-400">
-                <span className="flex-1 h-px bg-slate-200" />
-                أو بالبريد الإلكتروني
-                <span className="flex-1 h-px bg-slate-200" />
-              </div>
-            </>
-          )}
+          <div className="flex items-center gap-3 text-xs text-slate-400">
+            <span className="flex-1 h-px bg-slate-200" />
+            أو بالبريد الإلكتروني
+            <span className="flex-1 h-px bg-slate-200" />
+          </div>
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {authMode === 'phone' ? (
+            {authMode === 'signup' && (
               <>
                 <input
                   className="inp"
-                  type="tel"
-                  dir="ltr"
-                  placeholder="+20 100 123 4567"
-                  value={phoneLogin}
-                  onChange={(e) => setPhoneLogin(e.target.value)}
+                  placeholder="اسم صاحب المحل"
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                />
+                <input
+                  className="inp"
+                  placeholder="اسم محل البصريات"
+                  value={shopName}
+                  onChange={(e) => setShopName(e.target.value)}
                   required
                 />
-                <div className="text-xs text-slate-500">
-                  سنرسل رمز تحقق SMS (OTP) للدخول الفوري إلى متجرك دون كلمة مرور.
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    className="inp"
+                    type="tel"
+                    dir="ltr"
+                    placeholder="رقم الهاتف / واتساب للتواصل"
+                    value={waPhone}
+                    onChange={(e) => setWaPhone(e.target.value)}
+                    required
+                  />
+                  <select
+                    className="inp"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                  >
+                    {EGYPT_GOVERNORATES.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </>
-            ) : (
-              <>
-                {authMode === 'signup' && (
-                  <>
-                    <input
-                      className="inp"
-                      placeholder="اسم صاحب المحل"
-                      value={ownerName}
-                      onChange={(e) => setOwnerName(e.target.value)}
-                    />
-                    <input
-                      className="inp"
-                      placeholder="اسم محل البصريات"
-                      value={shopName}
-                      onChange={(e) => setShopName(e.target.value)}
-                      required
-                    />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <input
-                        className="inp"
-                        dir="ltr"
-                        placeholder="رقم واتساب"
-                        value={waPhone}
-                        onChange={(e) => setWaPhone(e.target.value)}
-                      />
-                      <select
-                        className="inp"
-                        value={city}
-                        onChange={(e) => setCity(e.target.value)}
-                      >
-                        {EGYPT_GOVERNORATES.map((g) => (
-                          <option key={g} value={g}>
-                            {g}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </>
-                )}
-                <input
-                  className="inp"
-                  type="email"
-                  dir="ltr"
-                  placeholder="البريد الإلكتروني"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required={isSupabaseConfigured || authMode === 'signup'}
-                />
-                <input
-                  className="inp"
-                  type="password"
-                  dir="ltr"
-                  placeholder="كلمة المرور"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required={isSupabaseConfigured}
-                />
-              </>
             )}
+            <input
+              className="inp"
+              type="email"
+              dir="ltr"
+              placeholder="البريد الإلكتروني"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required={isSupabaseConfigured || authMode === 'signup'}
+            />
+            <input
+              className="inp"
+              type="password"
+              dir="ltr"
+              placeholder="كلمة المرور"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required={isSupabaseConfigured}
+            />
 
             {authErr && <div className="text-xs text-rose-600 font-bold">{authErr}</div>}
             <button className="btn btn-p w-full !py-3" disabled={submitting} type="submit">
               {submitting
                 ? 'جاري التحميل...'
-                : authMode === 'phone'
-                ? 'إرسال رمز التحقق (OTP)'
                 : authMode === 'login'
                 ? 'تسجيل الدخول'
                 : 'ابدأ تجربتك المجانية لمدة 14 يوماً'}

@@ -12,6 +12,7 @@ import { MiniGlasses } from './GlassesGraphics';
 import { I, ICON_PATHS } from './Icons';
 import { fmt } from './UiShared';
 import { formatOpticalDimensions, resolveProductOpticalDimensions } from '../utils/opticalDimensions';
+import { recordStoreFriendShare } from '../utils/storeAnalytics';
 
 const CustomerPhotoTryOn = lazy(() =>
   import('./CustomerPhotoTryOn').then((m) => ({ default: m.CustomerPhotoTryOn }))
@@ -32,6 +33,8 @@ interface ProductDetailsViewProps {
   onAddToCart: (color: string, size: FrameSize) => void;
   onGoCheckout: (color: string, size: FrameSize) => void;
   autoFocusReview?: boolean;
+  shopSlug?: string;
+  shopName?: string;
 }
 
 const FRAME_MODE_LABELS: Record<string, string> = {
@@ -57,9 +60,13 @@ export function ProductDetailsView({
   onAddToCart,
   onGoCheckout,
   autoFocusReview = false,
+  shopSlug,
+  shopName,
 }: ProductDetailsViewProps) {
   const { reviews, addProductReview, shops, toast, fetchProductDetails } = useOptiVerse();
   const productShop = shops.find((s) => s.id === product.shopId) || shops[0];
+  const resolvedSlug = (shopSlug || productShop?.slug || '').trim();
+  const resolvedShopName = (shopName || productShop?.name || '').trim();
   const [detailsLoading, setDetailsLoading] = useState(false);
 
   useEffect(() => {
@@ -245,10 +252,48 @@ export function ProductDetailsView({
     }
   };
 
+  const buildDirectShareUrl = () => {
+    if (typeof window === 'undefined') {
+      return resolvedSlug
+        ? `https://optiverse.app/s/${encodeURIComponent(resolvedSlug)}/f/${encodeURIComponent(product.id)}`
+        : `https://optiverse.app/?frame=${encodeURIComponent(product.id)}`;
+    }
+    if (resolvedSlug) {
+      return `${window.location.origin}/s/${encodeURIComponent(resolvedSlug)}/f/${encodeURIComponent(product.id)}`;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('frame', product.id);
+    return url.toString();
+  };
+
+  const handleShareProduct = async () => {
+    const url = buildDirectShareUrl();
+    const title = resolvedShopName ? `${product.name} — ${resolvedShopName}` : product.name;
+    const text = `شوف نظارة "${product.name}"${resolvedShopName ? ` من ${resolvedShopName}` : ''} وجرّبها على وجهك 👓`;
+    recordStoreFriendShare(product.shopId);
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title, text, url });
+        toast('تمت مشاركة رابط النظارة ✓');
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard?.writeText(url);
+      toast('تم نسخ رابط النظارة ✓');
+    } catch {
+      toast(`انسخ الرابط: ${url}`);
+    }
+  };
+
   return (
     <div dir="rtl" className="fade rounded-3xl bg-[#F8F9FA] text-slate-900 border border-slate-200 p-4 sm:p-7 shadow-sm">
       {/* Top Breadcrumb Navigation */}
-      <div className="flex items-center justify-between gap-4 pb-5 mb-6 border-b border-slate-200">
+      <div className="flex items-center justify-between gap-2 sm:gap-4 pb-5 mb-6 border-b border-slate-200">
         <button
           type="button"
           onClick={onBack}
@@ -258,7 +303,7 @@ export function ProductDetailsView({
           <span>العودة إلى المتجر</span>
         </button>
 
-        <div className="text-xs text-slate-600 flex items-center gap-2 truncate">
+        <div className="text-xs text-slate-600 hidden sm:flex items-center gap-2 truncate">
           <span>{(product.frameType && FRAME_MODE_LABELS[product.frameType]) || CATS[product.cat]}</span>
           <span aria-hidden="true">·</span>
           <span>{TYPES[product.type]}</span>
@@ -268,24 +313,36 @@ export function ProductDetailsView({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleFavorite}
-          className="w-11 h-11 rounded-xl border border-slate-200 bg-white flex items-center justify-center cursor-pointer hover:bg-slate-100 transition shrink-0"
-          style={{ color: isFavorite ? '#e11d48' : '#0f172a' }}
-          aria-label="إضافة للمفضلة"
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill={isFavorite ? '#e11d48' : 'none'}
-            stroke="currentColor"
-            strokeWidth="2"
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleShareProduct}
+            className="h-11 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-900 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition shrink-0"
+            aria-label="مشاركة رابط النظارة"
           >
-            <path d={ICON_PATHS.heart} />
-          </svg>
-        </button>
+            <I n="share" s={15} />
+            <span>مشاركة</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleFavorite}
+            className="w-11 h-11 rounded-xl border border-slate-200 bg-white flex items-center justify-center cursor-pointer hover:bg-slate-100 transition shrink-0"
+            style={{ color: isFavorite ? '#e11d48' : '#0f172a' }}
+            aria-label="إضافة للمفضلة"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill={isFavorite ? '#e11d48' : 'none'}
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <path d={ICON_PATHS.heart} />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {/* Main Two-Column Contiguous PDP Layout */}
@@ -570,7 +627,7 @@ export function ProductDetailsView({
                 className="sm:col-span-7 min-h-[44px] py-3 px-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm"
               >
                 <I n="camera" s={17} />
-                <span>جرّب على وجهك الآن (كاميرا 3D) 👓</span>
+                <span>جرّبها على وجهك الآن (كاميرا 3D) 👓</span>
               </button>
 
               <button

@@ -618,6 +618,8 @@ export interface StoreCtxValue {
     productId: string,
     shopId?: string
   ) => Promise<{ images: ProductImage[]; reviews: ProductReview[] }>;
+  fetchPublicShopBySlug: (slug: string, force?: boolean) => Promise<Shop | null>;
+  fetchPublicProductById: (productId: string, shopId?: string) => Promise<Product | null>;
   fetchDirectoryShopsPage: (opts: {
     page: number;
     pageSize?: number;
@@ -1630,6 +1632,110 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const fetchPublicShopBySlug = useCallback(async (rawSlug: string, force = false): Promise<Shop | null> => {
+    const cleanSlug = (rawSlug || '').trim();
+    if (!cleanSlug) return null;
+
+    if (!supabase) {
+      const localMatch = shopsRef.current.find((s) => s.slug === cleanSlug) || null;
+      if (localMatch) {
+        setActiveShopSlug(localMatch.slug);
+      }
+      return localMatch;
+    }
+
+    const cacheKey = `shops:public:${cleanSlug}`;
+    if (force) invalidateCache(cacheKey);
+
+    const mappedShop = await cachedQuery<Shop | null>(cacheKey, async () => {
+      const r = await supabase!
+        .from('shops_public')
+        .select(SHOPS_PUBLIC_COLS)
+        .eq('slug', cleanSlug)
+        .maybeSingle();
+      if (r.error) {
+        logSupabaseError('storefront:shops_public', r.error);
+        throw new Error(formatSupabaseError(r.error, 'تعذّر تحميل بيانات المتجر حالياً'));
+      }
+      if (!r.data) return null;
+      const mapped = mapDbShopRow(r.data);
+      return {
+        ...mapped,
+        status: mapped.isDemoAdminStore ? 'active' : mapped.status,
+      };
+    });
+
+    if (mappedShop) {
+      setShops((prev) => {
+        const existing = prev.find((s) => s.id === mappedShop.id);
+        const merged: Shop = existing
+          ? {
+              ...existing,
+              ...mappedShop,
+              status: mappedShop.isDemoAdminStore ? 'active' : mappedShop.status,
+            }
+          : mappedShop;
+        return [merged, ...prev.filter((s) => s.id !== mappedShop.id)];
+      });
+      setActiveShopSlug(mappedShop.slug);
+    }
+
+    return mappedShop;
+  }, []);
+
+  const fetchPublicProductById = useCallback(
+    async (rawProductId: string, shopId?: string): Promise<Product | null> => {
+      const productId = (rawProductId || '').trim();
+      if (!productId) return null;
+
+      if (!supabase) {
+        return (
+          productsRef.current.find(
+            (p) =>
+              p.id === productId &&
+              (!shopId || p.shopId === shopId) &&
+              !p.isDeleted &&
+              p.isPublished !== false
+          ) || null
+        );
+      }
+
+      const cacheKey = `products:public_single:${shopId || 'any'}:${productId}`;
+      const mapped = await cachedQuery<Product | null>(cacheKey, async () => {
+        const buildQuery = (cols: string) => {
+          let q = supabase!
+            .from('products')
+            .select(cols)
+            .eq('id', productId)
+            .eq('is_deleted', false)
+            .eq('is_published', true);
+          if (shopId) {
+            q = q.eq('shop_id', shopId);
+          }
+          return q.maybeSingle();
+        };
+
+        let res = await buildQuery(PRODUCT_LIST_COLS);
+        if (res.error) {
+          res = await buildQuery(PRODUCT_LIST_CORE_COLS);
+        }
+        if (res.error) {
+          logSupabaseError('fetchPublicProductById', res.error);
+          return null;
+        }
+        if (!res.data) return null;
+        const rows = mapDbProductRows([res.data], []);
+        return rows[0] || null;
+      });
+
+      if (mapped) {
+        mergeProductsState([mapped]);
+      }
+      return mapped;
+    },
+    [mergeProductsState]
+  );
+
   const fetchDirectoryShopsPage = useCallback(
     async ({
       page,
@@ -2217,35 +2323,11 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
 
         // 1. Public / Customer Storefront: fetch ONLY that shop, its catalog, and page 0 (24) of published products
         if (isStorefrontPath && storefrontSlug) {
-          if (force) invalidateCache(`shops:public:${storefrontSlug}`);
-          const [shopRes] = await Promise.all([
-            cachedQuery(`shops:public:${storefrontSlug}`, async () => {
-              const r = await supabase!
-                .from('shops_public')
-                .select(SHOPS_PUBLIC_COLS)
-                .eq('slug', storefrontSlug)
-                .maybeSingle();
-              if (r.error) {
-                logSupabaseError('storefront:shops_public', r.error);
-              }
-              return r;
-            }),
+          const [mappedShop] = await Promise.all([
+            fetchPublicShopBySlug(storefrontSlug, force).catch(() => null),
             fetchSettingsAndPlans(force),
           ]);
-          if (shopRes.data) {
-            const mappedShop = mapDbShopRow(shopRes.data);
-            setShops((prev) => {
-              const existing = prev.find((s) => s.id === mappedShop.id);
-              const merged: Shop = existing
-                ? {
-                    ...existing,
-                    ...mappedShop,
-                    status: mappedShop.isDemoAdminStore ? 'active' : mappedShop.status,
-                  }
-                : mappedShop;
-              return [merged, ...prev.filter((s) => s.id !== mappedShop.id)];
-            });
-            setActiveShopSlug(mappedShop.slug);
+          if (mappedShop) {
             if (force) invalidateCache(`products:storefront:${mappedShop.id}`);
             await Promise.all([
               fetchScopedCatalog(mappedShop.id, force),
@@ -2383,6 +2465,7 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
       fetchMerchantCrmPage,
       fetchMerchantInquiriesPage,
       fetchMerchantProductsPage,
+      fetchPublicShopBySlug,
       fetchScopedCatalog,
       fetchSettingsAndPlans,
       fetchStorefrontProductsPage,
@@ -4630,6 +4713,8 @@ export function OptiVerseProvider({ children }: { children: React.ReactNode }) {
         hydrateFromSupabase,
         fetchStorefrontProductsPage,
         fetchProductDetails,
+        fetchPublicShopBySlug,
+        fetchPublicProductById,
         fetchDirectoryShopsPage,
         fetchMerchantProductsPage,
         fetchMerchantInquiriesPage,

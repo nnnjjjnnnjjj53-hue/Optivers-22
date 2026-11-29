@@ -1069,9 +1069,9 @@ export const VideoTryOnCanvas = forwardRef<VideoTryOnHandle, VideoTryOnCanvasPro
                   type="button"
                   disabled={shotBusy}
                   onClick={onQuickShare}
-                  className="h-11 min-w-[44px] px-3.5 rounded-full bg-black/45 hover:bg-black/65 disabled:opacity-60 backdrop-blur-md border border-white/25 text-white font-bold text-xs shadow-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-transform duration-150 active:scale-[0.97]"
+                  className="h-11 min-w-[44px] px-3.5 rounded-full bg-black/55 hover:bg-black/75 disabled:opacity-60 backdrop-blur-md border border-white/25 text-white font-extrabold text-xs shadow-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-transform duration-150 active:scale-[0.97]"
                 >
-                  <I n="share" s={14} /> <span>مشاركة</span>
+                  <span>📸 شارك شكلي بالنظارة</span>
                 </button>
               )}
 

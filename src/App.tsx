@@ -115,7 +115,8 @@ function RouterView() {
     rawSearch !== undefined ? rawSearch : typeof window !== 'undefined' ? window.location.search.slice(1) : ''
   );
   const shopQuerySlug = searchParams.get('shop')?.trim();
-  const frameQueryId = searchParams.get('f')?.trim() || searchParams.get('frame')?.trim() || undefined;
+  const frameQueryParam = searchParams.get('frame')?.trim() || searchParams.get('product')?.trim() || undefined;
+  const frameQueryId = frameQueryParam || searchParams.get('f')?.trim() || undefined;
 
   if ((path === '/' || path === '') && shopQuerySlug) {
     return <StorefrontPage slug={shopQuerySlug} initialFrameId={frameQueryId} />;
@@ -134,23 +135,25 @@ function RouterView() {
     return <MerchantPage />;
   }
 
-  // Support clean SaaS routes: /s/[slug] and /s/[slug]/f/[frameId]
+  // Support clean SaaS routes: /s/[slug], /s/[slug]/f/[frameId], /s/[slug]/p/[frameId], and ?frame=[frameId]
   if (path.startsWith('/s/')) {
     const parts = path.slice(3).replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
-    const slug = parts[0] || '';
-    const initialFrameId = parts[1] === 'f' && parts[2] ? decodeURIComponent(parts[2]) : undefined;
-    return <StorefrontPage slug={slug} initialFrameId={initialFrameId} />;
+    const slug = parts[0] ? decodeURIComponent(parts[0]) : '';
+    const pathFrameId = (parts[1] === 'f' || parts[1] === 'p') && parts[2] ? decodeURIComponent(parts[2]) : undefined;
+    return <StorefrontPage slug={slug} initialFrameId={pathFrameId || frameQueryParam} />;
   }
 
   if (path.startsWith('/shop/')) {
     const parts = path.slice(6).replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
-    const slug = parts[0] || '';
-    const initialFrameId = parts[1] === 'f' && parts[2] ? decodeURIComponent(parts[2]) : undefined;
-    return <StorefrontPage slug={slug} initialFrameId={initialFrameId} />;
+    const slug = parts[0] ? decodeURIComponent(parts[0]) : '';
+    const pathFrameId = (parts[1] === 'f' || parts[1] === 'p') && parts[2] ? decodeURIComponent(parts[2]) : undefined;
+    return <StorefrontPage slug={slug} initialFrameId={pathFrameId || frameQueryParam} />;
   }
 
-  const slug = path.replace(/^\/+|\/+$/g, '').split('/')[0];
-  return <StorefrontPage slug={slug} />;
+  const parts = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  const slug = parts[0] ? decodeURIComponent(parts[0]) : '';
+  const pathFrameId = (parts[1] === 'f' || parts[1] === 'p') && parts[2] ? decodeURIComponent(parts[2]) : undefined;
+  return <StorefrontPage slug={slug} initialFrameId={pathFrameId || frameQueryParam} />;
 }
 
 class ErrorBoundary extends React.Component<

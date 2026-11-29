@@ -49,6 +49,8 @@ interface FaceTryOnStageProps {
   yawManual?: number;
   onYawManualChange?: (y: number) => void;
   showLauncherWhenIdle?: boolean;
+  storeName?: string;
+  storeSlug?: string;
 }
 
 interface PhotoManualTransform {
@@ -447,6 +449,54 @@ function formatCameraError(err: unknown): { title: string; detail: string } {
   };
 }
 
+function drawStoreCornerWatermark(
+  ctx: CanvasRenderingContext2D,
+  outW: number,
+  outH: number,
+  storeName?: string
+) {
+  const label = `👓 ${(storeName || '').trim() || 'OptiVerse'}`;
+  ctx.save();
+  const fontSize = Math.max(16, Math.min(26, Math.round(outW * 0.026)));
+  ctx.font = `700 ${fontSize}px Cairo, Tajawal, system-ui, -apple-system, sans-serif`;
+  if ('direction' in ctx) {
+    (ctx as CanvasRenderingContext2D & { direction: CanvasDirection }).direction = 'rtl';
+  }
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'right';
+
+  const textWidth = ctx.measureText(label).width;
+  const padX = Math.round(fontSize * 0.75);
+  const padY = Math.round(fontSize * 0.42);
+  const boxW = Math.min(outW - 24, Math.ceil(textWidth + padX * 2));
+  const boxH = Math.ceil(fontSize + padY * 2);
+  const margin = Math.max(14, Math.round(outW * 0.024));
+  const x = outW - margin - boxW;
+  const y = outH - margin - boxH;
+  const radius = Math.min(14, Math.round(boxH / 2));
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + boxW - radius, y);
+  ctx.quadraticCurveTo(x + boxW, y, x + boxW, y + radius);
+  ctx.lineTo(x + boxW, y + boxH - radius);
+  ctx.quadraticCurveTo(x + boxW, y + boxH, x + boxW - radius, y + boxH);
+  ctx.lineTo(x + radius, y + boxH);
+  ctx.quadraticCurveTo(x, y + boxH, x, y + boxH - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(label, x + boxW - padX, y + boxH / 2 + 1, boxW - padX * 2);
+  ctx.restore();
+}
+
 export function FaceTryOnStage({
   product,
   products,
@@ -469,6 +519,8 @@ export function FaceTryOnStage({
   yawManual = 0,
   onYawManualChange,
   showLauncherWhenIdle = false,
+  storeName,
+  storeSlug,
 }: FaceTryOnStageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const compareVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -990,6 +1042,8 @@ export function FaceTryOnStage({
         }
         ctx.restore();
 
+        drawStoreCornerWatermark(ctx, outW, outH, storeName);
+
         const blob = await new Promise<Blob | null>((resolve) => out.toBlob((b) => resolve(b), 'image/png', 0.96));
         if (blob) {
           const url = URL.createObjectURL(blob);
@@ -1171,6 +1225,8 @@ export function FaceTryOnStage({
       ctx.restore();
       }
 
+      drawStoreCornerWatermark(ctx, outW, outH, storeName);
+
       const blob = await new Promise<Blob | null>((resolve) => out.toBlob((b) => resolve(b), 'image/png', 0.96));
       if (blob) {
         const url = URL.createObjectURL(blob);
@@ -1194,50 +1250,74 @@ export function FaceTryOnStage({
     await captureTryOnComposite(true);
   };
 
-  const handleSaveScreenshot = (shotArg?: { url: string; blob: Blob }) => {
+  const handleSaveScreenshot = (shotArg?: { url: string; blob: Blob }, silentToast = false) => {
     const targetShot = shotArg || capturedShot;
     if (!targetShot) return;
     const a = document.createElement('a');
     a.href = targetShot.url;
-    a.download = `optiverse-${product.code || 'tryon'}.png`;
+    a.download = `optiverse-${product.code || product.id || 'tryon'}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setShotToast('تم حفظ الصورة في جهازك ✓');
+    if (!silentToast) {
+      setShotToast('تم حفظ الصورة في جهازك ✓');
+    }
   };
 
   const buildShareTextAndUrl = () => {
-    const pageUrl = typeof window !== 'undefined' ? window.location.href : '';
-    const text = `شوف نظارة "${product.name}" عليّ بالكاميرا 3D — ما رأيك؟ 👓${pageUrl ? `\n${pageUrl}` : ''}`;
-    return { text, pageUrl };
+    const storeLabel = (storeName || '').trim();
+    const cleanSlug = (storeSlug || '').trim();
+    const pageUrl =
+      typeof window !== 'undefined'
+        ? cleanSlug
+          ? `${window.location.origin}/s/${encodeURIComponent(cleanSlug)}/f/${encodeURIComponent(product.id)}`
+          : (() => {
+              const u = new URL(window.location.href);
+              u.searchParams.set('frame', product.id);
+              return u.toString();
+            })()
+        : cleanSlug
+        ? `https://optiverse.app/s/${encodeURIComponent(cleanSlug)}/f/${encodeURIComponent(product.id)}`
+        : `https://optiverse.app/?frame=${encodeURIComponent(product.id)}`;
+    const title = storeLabel ? `${product.name} — ${storeLabel}` : product.name;
+    const text = `شوف نظارة "${product.name}" عليّ بالكاميرا 3D${
+      storeLabel ? ` من ${storeLabel}` : ''
+    } — ما رأيك؟ 👓${pageUrl ? `\n${pageUrl}` : ''}`;
+    return { title, text, pageUrl };
+  };
+
+  const handleCopyProductLink = async () => {
+    const { pageUrl } = buildShareTextAndUrl();
+    recordStoreFriendShare(product.shopId);
+    try {
+      await navigator.clipboard?.writeText(pageUrl);
+      setShotToast('تم نسخ رابط النظارة ✓');
+    } catch {
+      setShotToast(`انسخ الرابط: ${pageUrl}`);
+    }
   };
 
   const shareShotWithFriends = async (shotArg?: { url: string; blob: Blob }) => {
     const targetShot = shotArg || capturedShot;
     if (!targetShot) return;
-    const { text, pageUrl } = buildShareTextAndUrl();
+    const { title, text } = buildShareTextAndUrl();
     try {
-      const file = new File([targetShot.blob], `optiverse-${product.code || 'tryon'}.png`, {
+      const file = new File([targetShot.blob], `optiverse-${product.code || product.id || 'tryon'}.png`, {
         type: 'image/png',
       });
-      if (typeof navigator !== 'undefined' && navigator.canShare?.({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: product.name,
-          text,
-        });
+      const fileShareData: ShareData = {
+        files: [file],
+        title,
+        text,
+      };
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        navigator.canShare?.(fileShareData)
+      ) {
+        await navigator.share(fileShareData);
         recordStoreFriendShare(product.shopId);
-        setShotToast('تمت المشاركة مع أصدقائك ✓');
-        return;
-      }
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        await navigator.share({
-          title: product.name,
-          text,
-          ...(pageUrl ? { url: pageUrl } : {}),
-        });
-        recordStoreFriendShare(product.shopId);
-        setShotToast('تمت المشاركة مع أصدقائك ✓');
+        setShotToast('تمت مشاركة الصورة والرابط مع أصدقائك ✓');
         return;
       }
     } catch (err) {
@@ -1245,12 +1325,15 @@ export function FaceTryOnStage({
         return;
       }
     }
-    // Fallback when native Web Share API is unavailable: keep user in camera and open preview + WhatsApp share
+
+    // Fallback when browser does not support Web Share API with files:
+    // Auto-download locally + show preview sheet with Save Image & Copy Link
     setCapturedShot((prev) => {
       if (prev && prev.url !== targetShot.url) URL.revokeObjectURL(prev.url);
       return targetShot;
     });
-    setShotToast('الصورة جاهزة! اضغط على واتساب أو حفظ للمشاركة مع أصدقائك 📤');
+    handleSaveScreenshot(targetShot, true);
+    setShotToast('تم تنزيل الصورة على جهازك — يمكنك نسخ رابط النظارة ومشاركتهما الآن 📤');
   };
 
   const handleQuickShareFromCamera = async () => {
@@ -1698,7 +1781,7 @@ export function FaceTryOnStage({
                 onClick={handleQuickShareFromCamera}
                 className="h-11 px-3.5 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm shadow-xl flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-transform duration-150 active:scale-[0.97]"
               >
-                <span>مشاركة مع الأصدقاء 📤</span>
+                <span>📸 شارك شكلي بالنظارة</span>
               </button>
 
               <button
@@ -1793,9 +1876,12 @@ export function FaceTryOnStage({
               </button>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button type="button" onClick={() => handleSaveScreenshot()} className="btn btn-g !py-2.5 text-xs">
                 <I n="dl" s={15} /> حفظ الصورة
+              </button>
+              <button type="button" onClick={handleCopyProductLink} className="btn btn-g !py-2.5 text-xs">
+                <I n="copy" s={15} /> نسخ الرابط
               </button>
               <button type="button" onClick={handleShareScreenshot} className="btn btn-g !py-2.5 text-xs">
                 <I n="share" s={15} /> مشاركة فورية

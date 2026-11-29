@@ -11,6 +11,7 @@ import {
   resolveCustomerLensBrands,
 } from '../data/opticalLensMatrix';
 import { isAdminRole, isShopExpiredOrPaused, useOptiVerse } from '../services/optiverseStore';
+import { isSupabaseConfigured } from '../lib/supabase';
 import {
   CustomLabDesign,
   FaceShape,
@@ -81,6 +82,7 @@ function resolveProductColorFamily(p: Product): FrameColorFamily {
 export function StorefrontPage({ slug, initialFrameId }: { slug: string; initialFrameId?: string }) {
   const {
     session,
+    authLoading,
     route,
     navigate,
     platformSettings,
@@ -97,6 +99,8 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     setModal,
     uploadRxPrescriptionToStorage,
     fetchStorefrontProductsPage,
+    fetchPublicShopBySlug,
+    fetchPublicProductById,
   } = useOptiVerse();
 
   const rxEnabled = Boolean(
@@ -115,12 +119,38 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   const isPendingBlocked = Boolean(shop && !shop.isDemoAdminStore && shop.status === 'pending');
   const isUnavailableBlocked = !shop || (!isMerchantPreview && (shop.status === 'paused' || shop.status === 'expired'));
 
+  const [shopLoading, setShopLoading] = useState<boolean>(true);
+  const [shopLoadError, setShopLoadError] = useState<string | null>(null);
+  const [shopRetryNonce, setShopRetryNonce] = useState(0);
+
   useEffect(() => {
-    if (isPendingBlocked) {
+    let cancelled = false;
+    if (!slug) {
+      setShopLoading(false);
+      setShopLoadError(null);
+      return;
+    }
+    setShopLoading(true);
+    setShopLoadError(null);
+    fetchPublicShopBySlug(slug, shopRetryNonce > 0)
+      .catch((err) => {
+        if (cancelled) return;
+        setShopLoadError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات المتجر حالياً');
+      })
+      .finally(() => {
+        if (!cancelled) setShopLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, shopRetryNonce, fetchPublicShopBySlug]);
+
+  useEffect(() => {
+    if (!shopLoading && isPendingBlocked) {
       toast('المتجر غير مفعّل حتى تأكيد الإدارة');
       navigate('/');
     }
-  }, [isPendingBlocked, navigate, toast]);
+  }, [shopLoading, isPendingBlocked, navigate, toast]);
 
   const storeTradeName = (shop?.name || '').trim() || 'متجر البصريات';
   const theme = resolveStoreTheme(shop?.themeKey, shop?.color);
@@ -128,6 +158,12 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   const autoFocusReview = queryParams.get('review') === '1';
   const tryProductParam = queryParams.get('try')?.trim() || '';
   const autoTryOn = queryParams.get('tryon') === '1' || Boolean(tryProductParam);
+  const requestedFrameId = (
+    initialFrameId ||
+    queryParams.get('frame')?.trim() ||
+    queryParams.get('product')?.trim() ||
+    ''
+  ).trim();
   const showPreviewBar = isMerchantPreview;
 
   const products = allProductsRaw
@@ -152,7 +188,7 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   })();
 
   const [tab, setTab] = useState<'shop' | 'lens' | 'fav' | 'ord' | 'cart'>(() => {
-    if (initialFrameId || autoFocusReview || autoTryOn) return 'shop';
+    if (requestedFrameId || autoFocusReview || autoTryOn) return 'shop';
     const saved = initialStoredUi.tab;
     if (saved === 'lens' && !rxEnabled) return 'shop';
     if (saved === 'shop' || saved === 'lens' || saved === 'fav' || saved === 'ord' || saved === 'cart') {
@@ -160,8 +196,10 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     }
     return 'shop';
   });
-  const [curId, setCurId] = useState<string>(initialFrameId || products[0]?.id || '');
-  const [detailId, setDetailId] = useState<string | null>(autoTryOn ? null : (initialFrameId || null));
+  const [curId, setCurId] = useState<string>(requestedFrameId || products[0]?.id || '');
+  const [detailId, setDetailId] = useState<string | null>(autoTryOn ? null : (requestedFrameId || null));
+  const [targetFrameChecking, setTargetFrameChecking] = useState<boolean>(Boolean(requestedFrameId));
+  const [targetFrameUnavailable, setTargetFrameUnavailable] = useState<boolean>(false);
   const cur = products.find((p) => p.id === curId) || products[0];
   const detailProduct = detailId ? products.find((p) => p.id === detailId) || null : null;
 
@@ -331,26 +369,87 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     }
   }, [storeUiStorageKey, slug, tab, cat, searchQuery]);
 
-  // Sync /s/[slug]/f/[frameId] route param with detail view
+  // Sync /s/[slug]/f/[frameId] | /p/[frameId] | ?frame=[frameId] with detail view (including deleted/unpublished guard)
   useEffect(() => {
-    if (initialFrameId) {
-      const matched = products.find((p) => p.id === initialFrameId);
-      if (matched) {
-        setCurId(matched.id);
-        setDetailId(autoTryOn ? null : matched.id);
+    if (!requestedFrameId) {
+      setTargetFrameChecking(false);
+      setTargetFrameUnavailable(false);
+      if (autoFocusReview && products[0]) {
+        setCurId(products[0].id);
+        setDetailId(products[0].id);
         setTab('shop');
+      } else if (shop?.slug && !route.includes(`/s/${shop.slug}/f/`) && !route.includes(`/s/${shop.slug}/p/`)) {
+        setDetailId(null);
       }
-    } else if (autoFocusReview && products[0]) {
-      setCurId(products[0].id);
-      setDetailId(products[0].id);
-      setTab('shop');
-    } else if (shop?.slug && route.startsWith(`/s/${shop.slug}`) && !route.includes(`/s/${shop.slug}/f/`)) {
-      setDetailId(null);
+      return;
     }
-  }, [initialFrameId, autoFocusReview, route, shop?.slug, products.length]);
+
+    const matched = products.find((p) => p.id === requestedFrameId);
+    if (matched) {
+      setTargetFrameUnavailable(false);
+      setTargetFrameChecking(false);
+      setCurId(matched.id);
+      setDetailId(autoTryOn ? null : matched.id);
+      setTab('shop');
+      return;
+    }
+
+    if (shopLoading || !shop?.id || isPendingBlocked || isUnavailableBlocked) {
+      return;
+    }
+
+    let cancelled = false;
+    setTargetFrameChecking(true);
+    setTargetFrameUnavailable(false);
+
+    fetchPublicProductById(requestedFrameId, shop.id)
+      .then((found) => {
+        if (cancelled) return;
+        const hiddenByStock = Boolean(
+          found && shop.hideOutOfStockToCustomer && !isMerchantPreview && (found.stock ?? 1) <= 0
+        );
+        if (!found || found.isDeleted || (!isMerchantPreview && found.isPublished === false) || hiddenByStock) {
+          setTargetFrameUnavailable(true);
+          setDetailId(null);
+          return;
+        }
+        setTargetFrameUnavailable(false);
+        setCurId(found.id);
+        setDetailId(autoTryOn ? null : found.id);
+        setTab('shop');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTargetFrameUnavailable(true);
+          setDetailId(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setTargetFrameChecking(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    requestedFrameId,
+    autoFocusReview,
+    autoTryOn,
+    route,
+    shop?.id,
+    shop?.slug,
+    shop?.hideOutOfStockToCustomer,
+    shopLoading,
+    isPendingBlocked,
+    isUnavailableBlocked,
+    isMerchantPreview,
+    products.length,
+    fetchPublicProductById,
+  ]);
 
   const openFrameDetail = (frameId: string) => {
     if (!shop) return;
+    setTargetFrameUnavailable(false);
     setCurId(frameId);
     setDetailId(frameId);
     setTab('shop');
@@ -359,6 +458,8 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
 
   const closeFrameDetail = () => {
     setDetailId(null);
+    setTargetFrameUnavailable(false);
+    setTargetFrameChecking(false);
     if (shop) {
       navigate(`/s/${shop.slug}${isMerchantPreview ? '?preview=merchant' : ''}`);
     }
@@ -377,8 +478,8 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     const pollParam = params.get('poll');
     if (pollParam && products.length > 0 && pollHandledRef.current !== `${route}|${products.length}`) {
       pollHandledRef.current = `${route}|${products.length}`;
-      if (pollParam === '1' && initialFrameId) {
-        const target = products.find((p) => p.id === initialFrameId);
+      if (pollParam === '1' && requestedFrameId) {
+        const target = products.find((p) => p.id === requestedFrameId);
         if (target) {
           const link =
             typeof window !== 'undefined' ? window.location.href : `https://optiverse.app/s/${shop?.slug || ''}/f/${target.id}?poll=1`;
@@ -555,6 +656,57 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     route,
   ]);
 
+  const effectiveShopLoading = shopLoading || (isMerchantPreview && authLoading && !shop);
+
+  if (effectiveShopLoading) {
+    return (
+      <div
+        dir="rtl"
+        className="min-h-[100dvh] p-4 sm:p-8"
+        style={{ '--acc': theme.accent, backgroundColor: theme.pageBg, color: theme.text } as React.CSSProperties}
+      >
+        <div className="max-w-7xl mx-auto space-y-6">
+          <div className="rounded-3xl bg-white/90 border border-slate-200 p-6 flex items-center justify-center gap-3 shadow-xs">
+            <span className="w-5 h-5 rounded-full border-2 border-[#0284C7] border-t-transparent animate-spin shrink-0" />
+            <span className="text-sm font-extrabold text-[#0F172A]">جاري تحميل المتجر...</span>
+          </div>
+          <div className="h-48 rounded-3xl bg-slate-200/70 animate-pulse" />
+          <ProductGridSkeleton count={6} />
+        </div>
+      </div>
+    );
+  }
+
+  if (shopLoadError && !shop) {
+    return (
+      <div dir="rtl" className="min-h-[100dvh] bg-[#F8F9FA] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-rose-200 rounded-3xl p-7 shadow-lg text-center space-y-4">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-2xl">
+            ⚠️
+          </div>
+          <h2 className="text-lg font-extrabold text-[#0F172A]">تعذّر تحميل المتجر</h2>
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{shopLoadError}</p>
+          <div className="flex flex-col sm:flex-row gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShopRetryNonce((n) => n + 1)}
+              className="btn btn-p flex-1 py-2.5 text-sm font-extrabold cursor-pointer"
+            >
+              <I n="refresh" s={15} /> إعادة المحاولة
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="btn btn-g flex-1 py-2.5 text-sm font-bold cursor-pointer"
+            >
+              العودة للرئيسية
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (isPendingBlocked) {
     return (
       <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-slate-950 text-white" dir="rtl">
@@ -644,9 +796,37 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
   }
 
   if (!cur) {
-    if (pagedLoading) {
+    if (requestedFrameId && targetFrameUnavailable) {
       return (
         <div
+          dir="rtl"
+          className="min-h-[100dvh] flex items-center justify-center p-4"
+          style={{ '--acc': theme.accent, backgroundColor: theme.pageBg, color: theme.text } as React.CSSProperties}
+        >
+          <div className="glass rounded-3xl p-8 max-w-md text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-2xl flex items-center justify-center">
+              👓
+            </div>
+            <h1 className="font-extrabold text-xl">هذه النظارة غير متاحة حالياً</h1>
+            <p className="text-sm opacity-75 leading-7">
+              عذراً، يبدو أن هذا الموديل تم حذفه أو إيقاف نشره مؤقتاً من {storeTradeName}.
+            </p>
+            <button
+              type="button"
+              onClick={closeFrameDetail}
+              className="btn btn-p w-full py-3 text-sm font-extrabold cursor-pointer"
+            >
+              شوف باقي نظارات المتجر
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (pagedLoading || targetFrameChecking || (isSupabaseConfigured && shop?.id && pagedTotalCount === null && !pagedError)) {
+      return (
+        <div
+          dir="rtl"
           className="min-h-[100dvh] p-4 sm:p-8"
           style={{ '--acc': theme.accent, backgroundColor: theme.pageBg, color: theme.text } as React.CSSProperties}
         >
@@ -1052,6 +1232,31 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
     document.getElementById(elId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const shareProductDirect = async (targetProd: Product) => {
+    const shareUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/s/${encodeURIComponent(shop.slug)}/f/${encodeURIComponent(targetProd.id)}`
+        : `https://optiverse.app/s/${encodeURIComponent(shop.slug)}/f/${encodeURIComponent(targetProd.id)}`;
+    const title = `${targetProd.name} — ${storeTradeName}`;
+    const text = `شوف نظارة "${targetProd.name}" من ${storeTradeName} وجرّبها على وجهك 👓`;
+    recordStoreFriendShare(shop.id);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title, text, url: shareUrl });
+        toast('تمت مشاركة رابط النظارة ✓');
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard?.writeText(shareUrl);
+      toast('تم نسخ رابط النظارة ✓');
+    } catch {
+      toast(`انسخ الرابط: ${shareUrl}`);
+    }
+  };
+
   return (
     <div
       className="pb-[calc(6.5rem+env(safe-area-inset-bottom))] min-h-[100dvh] overflow-x-hidden"
@@ -1345,11 +1550,45 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
           </div>
         )}
 
+        {tab === 'shop' && requestedFrameId && !detailProduct && !autoTryOn && (targetFrameChecking || targetFrameUnavailable) && (
+          <div className="mb-6">
+            {targetFrameChecking ? (
+              <div className="rounded-3xl bg-white border border-slate-200 p-8 text-center space-y-3">
+                <div className="inline-flex items-center gap-2 text-sm font-extrabold text-[#0F172A]">
+                  <span className="w-5 h-5 rounded-full border-2 border-[#0284C7] border-t-transparent animate-spin shrink-0" />
+                  <span>جاري تحميل تفاصيل النظارة...</span>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-3xl bg-white border border-amber-200 p-7 sm:p-9 text-center max-w-lg mx-auto space-y-4 shadow-sm">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-2xl">
+                  👓
+                </div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-[#0F172A]">
+                  هذه النظارة غير متاحة حالياً
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  عذراً، يبدو أن هذا الموديل تم حذفه أو إيقاف نشره من {storeTradeName}. يمكنك استعراض الموديلات المتوفرة حالياً في المتجر.
+                </p>
+                <button
+                  type="button"
+                  onClick={closeFrameDetail}
+                  className="btn btn-p px-6 py-3 text-sm font-extrabold cursor-pointer"
+                >
+                  شوف باقي نظارات المتجر
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {tab === 'shop' && detailProduct && (
           <div className="mb-6 pb-28">
             <Suspense fallback={<ProductGridSkeleton count={3} />}>
               <ProductDetailsView
                 product={detailProduct}
+                shopSlug={shop.slug}
+                shopName={storeTradeName}
                 relatedProducts={products.filter((p) => p.id !== detailProduct.id)}
                 initialColor={detailProduct.id === cur.id ? fc : detailProduct.frame}
                 initialSize={selectedSize}
@@ -1420,6 +1659,8 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
             <FaceTryOnStage
               product={cur}
               products={products}
+              storeName={storeTradeName}
+              storeSlug={shop.slug}
               onSelectProduct={setCurId}
               onOrderProduct={(pid) => {
                 const targetProd = products.find((p) => p.id === pid) || cur;
@@ -1583,6 +1824,20 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                             <span className="absolute top-2.5 start-2.5 z-10">
                               <Heart p={activeVariant} />
                             </span>
+
+                            {/* Direct Frame Share Button */}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void shareProductDirect(activeVariant);
+                              }}
+                              className="absolute top-2.5 end-2.5 z-10 w-11 h-11 rounded-full bg-white/85 hover:bg-white border border-stone-200/80 shadow-xs backdrop-blur-sm flex items-center justify-center text-slate-700 cursor-pointer transition-transform duration-150 active:scale-[0.97]"
+                              aria-label="مشاركة رابط النظارة"
+                              title="مشاركة رابط النظارة"
+                            >
+                              <I n="share" s={16} />
+                            </button>
                           </div>
 
                           <div className="mt-3 font-extrabold text-sm sm:text-base text-[#0F172A] truncate">
@@ -2848,6 +3103,8 @@ export function StorefrontPage({ slug, initialFrameId }: { slug: string; initial
                   <FaceTryOnStage
                     product={cmpA}
                     products={products}
+                    storeName={storeTradeName}
+                    storeSlug={shop.slug}
                     compareProduct={cmpB}
                     splitMode={true}
                     frameColor={cmpA.frame}

@@ -360,9 +360,14 @@ export function Bars({ rows, max }: { rows: [string, number, string?][]; max?: n
 }
 
 export type ShellNavItem = [string, string, string, number?];
+export interface ShellNavGroup {
+  title: string;
+  ids: string[];
+}
 
 export function Shell({
   items,
+  navGroups,
   active,
   setActive,
   title,
@@ -376,6 +381,7 @@ export function Shell({
   drawerExtra,
 }: {
   items: ShellNavItem[];
+  navGroups?: ShellNavGroup[];
   active: string;
   setActive: (id: string) => void;
   title: string;
@@ -452,29 +458,70 @@ export function Shell({
         </div>
 
         <nav className="flex-1 space-y-1">
-          {items.map((it) => {
-            const isAct = active === it[0];
-            const isHi = highlight === it[0] && !isAct;
-            return (
-              <button
-                key={it[0]}
-                type="button"
-                onClick={() => selectTab(it[0])}
-                className={
-                  'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition text-start cursor-pointer whitespace-nowrap ' +
-                  (isAct
-                    ? 'bg-[#0F172A] text-white shadow-sm'
-                    : isHi
-                    ? 'bg-sky-50 text-[#0284C7] border border-sky-200 hover:bg-sky-100/70'
-                    : 'text-slate-700 hover:bg-[#F8F9FA] hover:text-[#0F172A]')
-                }
-              >
-                <I n={it[2]} s={18} />
-                <span className="truncate">{it[1]}</span>
-                {(it[3] || 0) > 0 && <span className="ms-auto badge b-bad tabular-nums">{it[3]}</span>}
-              </button>
-            );
-          })}
+          {navGroups?.length ? (
+            <>
+              {navGroups.map((grp, gIdx) => {
+                const grpItems = grp.ids
+                  .map((id) => items.find((it) => it[0] === id))
+                  .filter((x): x is ShellNavItem => Boolean(x));
+                if (!grpItems.length) return null;
+                return (
+                  <div key={grp.title} className={gIdx > 0 ? 'pt-2.5 mt-2 border-t border-slate-100 space-y-1' : 'space-y-1'}>
+                    <div className="px-3 py-1 text-[0.68rem] font-extrabold text-slate-400">
+                      {grp.title}
+                    </div>
+                    {grpItems.map((it) => {
+                      const isAct = active === it[0];
+                      const isHi = highlight === it[0] && !isAct;
+                      return (
+                        <button
+                          key={it[0]}
+                          type="button"
+                          onClick={() => selectTab(it[0])}
+                          className={
+                            'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition text-start cursor-pointer whitespace-nowrap ' +
+                            (isAct
+                              ? 'bg-[#0F172A] text-white shadow-sm'
+                              : isHi
+                              ? 'bg-sky-50 text-[#0284C7] border border-sky-200 hover:bg-sky-100/70'
+                              : 'text-slate-700 hover:bg-[#F8F9FA] hover:text-[#0F172A]')
+                          }
+                        >
+                          <I n={it[2]} s={18} />
+                          <span className="truncate">{it[1]}</span>
+                          {(it[3] || 0) > 0 && <span className="ms-auto badge b-bad tabular-nums">{it[3]}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </>
+          ) : (
+            items.map((it) => {
+              const isAct = active === it[0];
+              const isHi = highlight === it[0] && !isAct;
+              return (
+                <button
+                  key={it[0]}
+                  type="button"
+                  onClick={() => selectTab(it[0])}
+                  className={
+                    'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition text-start cursor-pointer whitespace-nowrap ' +
+                    (isAct
+                      ? 'bg-[#0F172A] text-white shadow-sm'
+                      : isHi
+                      ? 'bg-sky-50 text-[#0284C7] border border-sky-200 hover:bg-sky-100/70'
+                      : 'text-slate-700 hover:bg-[#F8F9FA] hover:text-[#0F172A]')
+                  }
+                >
+                  <I n={it[2]} s={18} />
+                  <span className="truncate">{it[1]}</span>
+                  {(it[3] || 0) > 0 && <span className="ms-auto badge b-bad tabular-nums">{it[3]}</span>}
+                </button>
+              );
+            })
+          )}
           {renderedDrawerExtra && <div className="pt-2">{renderedDrawerExtra}</div>}
         </nav>
 
@@ -736,24 +783,58 @@ export function Shell({
                   </div>
 
                   <nav className="flex-1 overflow-y-auto space-y-1 py-1">
-                    {items.map((it) => {
-                      const isAct = active === it[0];
-                      return (
-                        <button
-                          key={it[0]}
-                          type="button"
-                          onClick={() => selectTab(it[0])}
-                          className={
-                            'w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-bold transition text-start cursor-pointer ' +
-                            (isAct ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-[#F8F9FA]')
-                          }
-                        >
-                          <I n={it[2]} s={18} />
-                          <span className="truncate">{it[1]}</span>
-                          {(it[3] || 0) > 0 && <span className="ms-auto badge b-bad tabular-nums">{it[3]}</span>}
-                        </button>
-                      );
-                    })}
+                    {navGroups?.length ? (
+                      navGroups.map((grp, gIdx) => {
+                        const grpItems = grp.ids
+                          .map((id) => items.find((it) => it[0] === id))
+                          .filter((x): x is ShellNavItem => Boolean(x));
+                        if (!grpItems.length) return null;
+                        return (
+                          <div key={grp.title} className={gIdx > 0 ? 'pt-2.5 mt-2 border-t border-slate-100 space-y-1' : 'space-y-1'}>
+                            <div className="px-3 py-1 text-[0.68rem] font-extrabold text-slate-400">
+                              {grp.title}
+                            </div>
+                            {grpItems.map((it) => {
+                              const isAct = active === it[0];
+                              return (
+                                <button
+                                  key={it[0]}
+                                  type="button"
+                                  onClick={() => selectTab(it[0])}
+                                  className={
+                                    'w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-bold transition text-start cursor-pointer ' +
+                                    (isAct ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-[#F8F9FA]')
+                                  }
+                                >
+                                  <I n={it[2]} s={18} />
+                                  <span className="truncate">{it[1]}</span>
+                                  {(it[3] || 0) > 0 && <span className="ms-auto badge b-bad tabular-nums">{it[3]}</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })
+                    ) : (
+                      items.map((it) => {
+                        const isAct = active === it[0];
+                        return (
+                          <button
+                            key={it[0]}
+                            type="button"
+                            onClick={() => selectTab(it[0])}
+                            className={
+                              'w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-bold transition text-start cursor-pointer ' +
+                              (isAct ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-[#F8F9FA]')
+                            }
+                          >
+                            <I n={it[2]} s={18} />
+                            <span className="truncate">{it[1]}</span>
+                            {(it[3] || 0) > 0 && <span className="ms-auto badge b-bad tabular-nums">{it[3]}</span>}
+                          </button>
+                        );
+                      })
+                    )}
                     {renderedDrawerExtra && <div className="pt-2">{renderedDrawerExtra}</div>}
                   </nav>
 

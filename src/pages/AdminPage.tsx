@@ -35,6 +35,7 @@ import {
   LineChart,
   Modal,
   Shell,
+  ShellNavGroup,
   ShellNavItem,
   Stat,
   Switch,
@@ -43,6 +44,23 @@ import {
   stBadge,
   waNum,
 } from '../components/UiShared';
+
+interface SystemUsageData {
+  db_mb: number;
+  storage_mb: number;
+  storage_objects: number;
+  shops: number;
+  products: number;
+  inquiries: number;
+  ai_credits_used: number;
+  ai_credits_limit: number;
+  limits: {
+    db_limit_mb: number;
+    storage_limit_mb: number;
+    ai_monthly_limit: number;
+  };
+  top_storage_shops: { shop_folder: string; mb: number }[];
+}
 
 const ADMIN_SETTINGS_KEY = 'optiverse_admin_settings_v1';
 
@@ -214,6 +232,16 @@ export function AdminPage() {
 
   // Server-paginated Admin data (25 per page)
   const [adminSummary, setAdminSummary] = useState<AdminStatsSummary | null>(null);
+  const [systemUsage, setSystemUsage] = useState<SystemUsageData | null>(null);
+  const [systemUsageLoading, setSystemUsageLoading] = useState(false);
+  const [systemUsageError, setSystemUsageError] = useState<string | null>(null);
+  const [limitsModalOpen, setLimitsModalOpen] = useState(false);
+  const [limitsDraft, setLimitsDraft] = useState({
+    db_limit_mb: 500,
+    storage_limit_mb: 1024,
+    ai_monthly_limit: 5000,
+  });
+  const [savingLimits, setSavingLimits] = useState(false);
 
   const [pagedShops, setPagedShops] = useState<Shop[]>([]);
   const [shopsPage, setShopsPage] = useState(0);
@@ -337,6 +365,61 @@ export function AdminPage() {
       cancelled = true;
     };
   }, [authLoading, session?.userId, session?.role, shopsRetryNonce, fetchAdminStatsSummary]);
+
+  const loadSystemUsage = useCallback(async () => {
+    if (!supabase || !session?.userId || !isAdminRole(session?.role)) return;
+    setSystemUsageLoading(true);
+    setSystemUsageError(null);
+    try {
+      const { data, error } = await supabase.rpc('admin_system_usage');
+      if (error) {
+        logSupabaseError('AdminPage:admin_system_usage', error);
+        setSystemUsageError(formatSupabaseError(error, 'تعذّر تحميل بيانات صحة النظام'));
+        return;
+      }
+      if (data && typeof data === 'object') {
+        const raw = data as Partial<SystemUsageData>;
+        const lim = raw.limits || {
+          db_limit_mb: 500,
+          storage_limit_mb: 1024,
+          ai_monthly_limit: 5000,
+        };
+        const normalized: SystemUsageData = {
+          db_mb: Number(raw.db_mb) || 0,
+          storage_mb: Number(raw.storage_mb) || 0,
+          storage_objects: Number(raw.storage_objects) || 0,
+          shops: Number(raw.shops) || 0,
+          products: Number(raw.products) || 0,
+          inquiries: Number(raw.inquiries) || 0,
+          ai_credits_used: Number(raw.ai_credits_used) || 0,
+          ai_credits_limit: Number(raw.ai_credits_limit) || Number(lim.ai_monthly_limit) || 0,
+          limits: {
+            db_limit_mb: Math.max(1, Number(lim.db_limit_mb) || 500),
+            storage_limit_mb: Math.max(1, Number(lim.storage_limit_mb) || 1024),
+            ai_monthly_limit: Math.max(1, Number(lim.ai_monthly_limit) || 5000),
+          },
+          top_storage_shops: Array.isArray(raw.top_storage_shops)
+            ? raw.top_storage_shops.slice(0, 5).map((item) => ({
+                shop_folder: String(item?.shop_folder || '—'),
+                mb: Number(item?.mb) || 0,
+              }))
+            : [],
+        };
+        setSystemUsage(normalized);
+        setLimitsDraft(normalized.limits);
+      }
+    } catch (err) {
+      logSupabaseError('AdminPage:admin_system_usage:catch', err);
+      setSystemUsageError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات صحة النظام');
+    } finally {
+      setSystemUsageLoading(false);
+    }
+  }, [session?.userId, session?.role]);
+
+  useEffect(() => {
+    if (authLoading || !session?.userId || !isAdminRole(session?.role) || sec !== 'over') return;
+    void loadSystemUsage();
+  }, [authLoading, session?.userId, session?.role, sec, loadSystemUsage]);
 
   useEffect(() => {
     if (authLoading || !session?.userId || !isAdminRole(session?.role)) return;
@@ -715,6 +798,13 @@ export function AdminPage() {
     ['set', 'إعدادات النظام والصلاحيات', 'gear'],
   ];
 
+  const navGroups: ShellNavGroup[] = [
+    { title: 'الرئيسية والتقارير', ids: ['over', 'stats'] },
+    { title: 'المحلات والكتالوج', ids: ['shops', 'lenses'] },
+    { title: 'الاشتراكات والمالية', ids: ['plans', 'pay'] },
+    { title: 'النظام والأمان', ids: ['set'] },
+  ];
+
   const nowDate = new Date();
   const monthBuckets = Array.from({ length: 12 }, (_, idx) => {
     const d = new Date(nowDate.getFullYear(), nowDate.getMonth() - (11 - idx), 1);
@@ -997,10 +1087,16 @@ export function AdminPage() {
                     </a>
                   </td>
                   <td className="p-3">
-                    <span className={'badge ' + (s.planTier === 'pro' || s.plan === 'الاحترافية' ? 'b-acc' : 'b-info')}>
-                      {s.plan}
-                    </span>
-                    <div className="text-[.7rem] opacity-70 mt-1 tabular-nums">{s.price} ج.م/ش</div>
+                    {s.status === 'trial' ? (
+                      <span className="badge b-info whitespace-nowrap">تجريبي 14 يوماً • 0 ج.م</span>
+                    ) : (
+                      <>
+                        <span className={'badge ' + (s.planTier === 'pro' || s.plan === 'الاحترافية' ? 'b-acc' : 'b-info')}>
+                          {s.plan}
+                        </span>
+                        <div className="text-[.7rem] opacity-70 mt-1 tabular-nums">{s.price} ج.م/ش</div>
+                      </>
+                    )}
                     <div className="text-[.7rem] font-bold text-[#0F172A] tabular-nums mt-0.5">
                       المستهلك {creditsUsed} / {creditsCap} صورة
                     </div>
@@ -1175,7 +1271,7 @@ export function AdminPage() {
                 <div className="min-w-0">
                   <div className="text-slate-500 text-[0.68rem]">الباقة والاشتراك</div>
                   <div className="font-extrabold text-[#0F172A] truncate">
-                    {s.plan} · {s.price} ج.م/ش
+                    {s.status === 'trial' ? 'تجريبي 14 يوماً • 0 ج.م' : `${s.plan} · ${s.price} ج.م/ش`}
                   </div>
                 </div>
                 <div className="min-w-0">
@@ -1319,6 +1415,7 @@ export function AdminPage() {
   return (
     <Shell
       items={items}
+      navGroups={navGroups}
       active={sec}
       setActive={setSec}
       title="الإدارة العليا"
@@ -1370,7 +1467,7 @@ export function AdminPage() {
               </button>
             </div>
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 mb-5">
             <Stat
               icon="store"
               label="إجمالي المحلات"
@@ -1412,6 +1509,175 @@ export function AdminPage() {
                 </span>
               }
             />
+          </div>
+
+          {/* System Health & Plans Radar Card */}
+          <div className="glass rounded-2xl p-5 mb-5 border border-[#E2E8F0] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-extrabold text-[#0F172A] flex items-center gap-2 text-base">
+                  <I n="shield" s={18} c="text-[#0284C7]" />
+                  <span>رادار صحة النظام والباقات</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  متابعة حية لاستهلاك قاعدة البيانات، التخزين السحابي، واستهلاك المنصة للذكاء الاصطناعي
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={systemUsageLoading}
+                  onClick={() => void loadSystemUsage()}
+                  className="btn btn-g btn-sm text-xs"
+                >
+                  <I n="refresh" s={13} /> {systemUsageLoading ? 'جاري التحديث...' : 'تحديث'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLimitsModalOpen(true)}
+                  className="btn btn-p btn-sm text-xs"
+                >
+                  <I n="gear" s={13} /> تعديل الحدود
+                </button>
+              </div>
+            </div>
+
+            {systemUsageError ? (
+              <AsyncErrorBanner
+                message={systemUsageError}
+                retrying={systemUsageLoading}
+                onRetry={() => void loadSystemUsage()}
+              />
+            ) : !systemUsage ? (
+              <div className="text-xs text-slate-500 py-4 text-center">
+                {systemUsageLoading ? 'جاري فحص صحة النظام...' : 'لا تتوفر بيانات استهلاك حالياً'}
+              </div>
+            ) : (() => {
+              const dbLim = Math.max(1, systemUsage.limits.db_limit_mb);
+              const storageLim = Math.max(1, systemUsage.limits.storage_limit_mb);
+              const aiLim = Math.max(1, systemUsage.ai_credits_limit || systemUsage.limits.ai_monthly_limit);
+              const dbPct = Math.min(100, Math.round((systemUsage.db_mb / dbLim) * 100));
+              const storagePct = Math.min(100, Math.round((systemUsage.storage_mb / storageLim) * 100));
+              const aiPct = Math.min(100, Math.round((systemUsage.ai_credits_used / aiLim) * 100));
+
+              const barTone = (pct: number) =>
+                pct > 90 ? 'bg-rose-500' : pct > 70 ? 'bg-amber-500' : 'bg-emerald-500';
+              const badgeTone = (pct: number) =>
+                pct > 90
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : pct > 70
+                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                    {/* Database Usage */}
+                    <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-extrabold text-[#0F172A]">قاعدة البيانات</span>
+                        <span className={`px-2 py-0.5 rounded-full border text-[0.68rem] font-extrabold tabular-nums ${badgeTone(dbPct)}`}>
+                          {dbPct}%
+                        </span>
+                      </div>
+                      <div className="h-2.5 rounded-full bg-slate-200 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${barTone(dbPct)}`}
+                          style={{ width: `${dbPct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[0.7rem] text-slate-600 tabular-nums">
+                        <span>
+                          <b dir="ltr">{systemUsage.db_mb.toFixed(1)} MB</b> / <span dir="ltr">{dbLim} MB</span>
+                        </span>
+                        <span>
+                          {fmt(systemUsage.shops)} محل · {fmt(systemUsage.products)} نظارة · {fmt(systemUsage.inquiries)} طلب
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Storage Usage */}
+                    <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-extrabold text-[#0F172A]">التخزين السحابي</span>
+                        <span className={`px-2 py-0.5 rounded-full border text-[0.68rem] font-extrabold tabular-nums ${badgeTone(storagePct)}`}>
+                          {storagePct}%
+                        </span>
+                      </div>
+                      <div className="h-2.5 rounded-full bg-slate-200 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${barTone(storagePct)}`}
+                          style={{ width: `${storagePct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[0.7rem] text-slate-600 tabular-nums">
+                        <span>
+                          <b dir="ltr">{systemUsage.storage_mb.toFixed(1)} MB</b> / <span dir="ltr">{storageLim} MB</span>
+                        </span>
+                        <span>{fmt(systemUsage.storage_objects)} ملف مرفوع</span>
+                      </div>
+                    </div>
+
+                    {/* Platform AI Credits Usage */}
+                    <div className="rounded-xl bg-[#F8F9FA] border border-[#E2E8F0] p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-extrabold text-[#0F172A]">استهلاك الذكاء الاصطناعي (استهلاك المنصة)</span>
+                        <span className={`px-2 py-0.5 rounded-full border text-[0.68rem] font-extrabold tabular-nums ${badgeTone(aiPct)}`}>
+                          {aiPct}%
+                        </span>
+                      </div>
+                      <div className="h-2.5 rounded-full bg-slate-200 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${barTone(aiPct)}`}
+                          style={{ width: `${aiPct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[0.7rem] text-slate-600 tabular-nums">
+                        <span>
+                          <b dir="ltr">{fmt(systemUsage.ai_credits_used)}</b> / <span dir="ltr">{fmt(aiLim)}</span> رصيد
+                        </span>
+                        <span className="text-[0.65rem] text-slate-500">ليس رصيد Google الفعلي</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-sky-50/70 border border-sky-200 px-3 py-2 text-[0.72rem] text-sky-900 font-semibold">
+                    ℹ️ تنبيه: مؤشر الذكاء الاصطناعي أعلاه يعرض <b>استهلاك المنصة</b> المسجّل على حسابات التجار، وليس رصيد Google API الفعلي.
+                  </div>
+
+                  {/* Top 5 Storage Shops */}
+                  <div>
+                    <div className="text-xs font-extrabold text-[#0F172A] mb-2">
+                      أكبر 5 متاجر استهلاكاً للتخزين:
+                    </div>
+                    {systemUsage.top_storage_shops.length === 0 ? (
+                      <div className="text-xs text-slate-500">لا توجد ملفات مخزنة للمتاجر حتى الآن.</div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                        {systemUsage.top_storage_shops.slice(0, 5).map((entry, idx) => {
+                          const matchedShop = shops.find(
+                            (sh) => sh.id === entry.shop_folder || sh.slug === entry.shop_folder
+                          );
+                          return (
+                            <div
+                              key={`${entry.shop_folder}-${idx}`}
+                              className="rounded-xl bg-white border border-slate-200 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="font-bold text-[#0F172A] truncate" title={matchedShop?.name || entry.shop_folder}>
+                                #{idx + 1} {matchedShop?.name || entry.shop_folder}
+                              </span>
+                              <span className="font-mono font-extrabold text-[#0284C7] shrink-0" dir="ltr">
+                                {entry.mb.toFixed(1)} MB
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="grid lg:grid-cols-3 gap-4 mb-5">
@@ -1482,10 +1748,10 @@ export function AdminPage() {
               <I n="plus" s={16} /> إضافة محل
             </button>
           </Head>
-          <div className="flex flex-wrap gap-2 mb-4">
-            <div className="relative flex-1 min-w-[200px]">
+          <div className="mb-2.5">
+            <div className="relative w-full">
               <input
-                className="inp ps-10"
+                className="inp w-full ps-10"
                 placeholder="ابحث باسم المحل أو المالك أو المحافظة أو البريد..."
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
@@ -1494,6 +1760,8 @@ export function AdminPage() {
                 <I n="search" s={16} />
               </span>
             </div>
+          </div>
+          <div className="flex flex-wrap gap-2 mb-4">
             {[
               ['all', 'الكل'],
               ['pending', 'بانتظار التأكيد'],
@@ -1667,15 +1935,6 @@ export function AdminPage() {
                       on={p.turboUploadEnabled}
                       onChange={(v) =>
                         setDraftPlans((a) => a.map((x) => (x.id === p.id ? { ...x, turboUploadEnabled: v } : x)))
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span>مسطرة PD بالكاميرا</span>
-                    <Switch
-                      on={p.cameraPdRulerEnabled}
-                      onChange={(v) =>
-                        setDraftPlans((a) => a.map((x) => (x.id === p.id ? { ...x, cameraPdRulerEnabled: v } : x)))
                       }
                     />
                   </div>
@@ -2492,6 +2751,100 @@ export function AdminPage() {
               </button>
             </div>
           </div>
+        </Modal>
+      )}
+      {limitsModalOpen && (
+        <Modal
+          title="تعديل حدود رادار صحة النظام"
+          onClose={() => {
+            if (!savingLimits) setLimitsModalOpen(false);
+          }}
+        >
+          <form
+            className="space-y-3.5 text-sm"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!supabase) {
+                toast('تعديل الحدود يتطلب اتصالاً بقاعدة البيانات');
+                return;
+              }
+              setSavingLimits(true);
+              try {
+                const rowsToUpsert = [
+                  { key: 'db_limit_mb', value: Math.max(1, Number(limitsDraft.db_limit_mb) || 500) },
+                  { key: 'storage_limit_mb', value: Math.max(1, Number(limitsDraft.storage_limit_mb) || 1024) },
+                  { key: 'ai_monthly_limit', value: Math.max(1, Number(limitsDraft.ai_monthly_limit) || 5000) },
+                ];
+                const { error } = await supabase
+                  .from('system_limits')
+                  .upsert(rowsToUpsert, { onConflict: 'key' });
+                if (error) {
+                  logSupabaseError('AdminPage:system_limits.upsert', error);
+                  toast(formatSupabaseError(error, 'تعذّر حفظ الحدود الجديدة'));
+                  return;
+                }
+                await logAudit(
+                  'تعديل حدود صحة النظام',
+                  `DB: ${limitsDraft.db_limit_mb}MB · Storage: ${limitsDraft.storage_limit_mb}MB · AI: ${limitsDraft.ai_monthly_limit}`
+                );
+                await loadSystemUsage();
+                toast('تم تحديث حدود النظام بنجاح ✓');
+                setLimitsModalOpen(false);
+              } finally {
+                setSavingLimits(false);
+              }
+            }}
+          >
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">حد قاعدة البيانات (db_limit_mb)</label>
+              <input
+                type="number"
+                min={1}
+                dir="ltr"
+                className="inp w-full"
+                value={limitsDraft.db_limit_mb}
+                onChange={(e) => setLimitsDraft((d) => ({ ...d, db_limit_mb: Math.max(1, Number(e.target.value) || 0) }))}
+                required
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">حد التخزين السحابي (storage_limit_mb)</label>
+              <input
+                type="number"
+                min={1}
+                dir="ltr"
+                className="inp w-full"
+                value={limitsDraft.storage_limit_mb}
+                onChange={(e) => setLimitsDraft((d) => ({ ...d, storage_limit_mb: Math.max(1, Number(e.target.value) || 0) }))}
+                required
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">حد استهلاك المنصة الشهري للذكاء الاصطناعي (ai_monthly_limit)</label>
+              <input
+                type="number"
+                min={1}
+                dir="ltr"
+                className="inp w-full"
+                value={limitsDraft.ai_monthly_limit}
+                onChange={(e) => setLimitsDraft((d) => ({ ...d, ai_monthly_limit: Math.max(1, Number(e.target.value) || 0) }))}
+                required
+              />
+            </div>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingLimits}
+                onClick={() => setLimitsModalOpen(false)}
+                className="btn btn-g flex-1 justify-center"
+              >
+                إلغاء
+              </button>
+              <button type="submit" disabled={savingLimits} className="btn btn-p flex-1 justify-center">
+                {savingLimits ? 'جاري الحفظ...' : 'حفظ الحدود'}
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
     </Shell>

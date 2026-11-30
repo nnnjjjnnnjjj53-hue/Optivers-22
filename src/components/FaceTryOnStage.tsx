@@ -537,7 +537,6 @@ export function FaceTryOnStage({
   const ar3dRef = useRef<Eyewear3DARHandle | null>(null);
   const videoTryOnRef = useRef<VideoTryOnHandle | null>(null);
   const deviceCaps = useDeviceCapabilities();
-  const [liveLighting, setLiveLighting] = useState<FaceLightingEstimate | undefined>(undefined);
   const [photoLighting, setPhotoLighting] = useState<FaceLightingEstimate | undefined>(undefined);
 
   const inlineDragRef = useRef<{ active: boolean; startX: number; baseYaw: number }>({
@@ -653,7 +652,6 @@ export function FaceTryOnStage({
     if (videoRef.current) videoRef.current.srcObject = null;
     smootherRef.current.reset();
     setCamStatus('idle');
-    setLiveLighting(undefined);
   }, []);
 
   const attachStreamToVideo = useCallback(() => {
@@ -699,16 +697,6 @@ export function FaceTryOnStage({
 
       const raw = extractTrackingFromLandmarks(pts);
       const smoothed = smootherRef.current.smooth(raw, now);
-
-      if (videoRef.current && videoRef.current.videoWidth > 0) {
-        setLiveLighting(
-          analyzeFaceLighting(
-            videoRef.current,
-            { x: smoothed.noseBridge.x, y: smoothed.noseBridge.y },
-            smoothed.eyeDistance * 1.9
-          )
-        );
-      }
 
       if (lastEmittedShapeRef.current !== smoothed.faceShape) {
         lastEmittedShapeRef.current = smoothed.faceShape;

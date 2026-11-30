@@ -139,6 +139,7 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'image/webp',
 ]);
 
+const AI_IMAGE_GENERATION_ENABLED = process.env.AI_IMAGE_GENERATION_ENABLED === 'true';
 const MAX_BATCH_SIZE = 50;
 const MAX_AI_LOGO_GENERATIONS = 2;
 const RATE_WINDOW_MS = 60_000;
@@ -1256,6 +1257,10 @@ export function createEyewearServerApp() {
 
   // 4. Protected Single-Call 16:9 Split Sheet (Auth + Credit Guard + Shared Cache + Model Fallback)
   const handleSplitSheetRequest = async (req: Request, res: Response) => {
+    if (!AI_IMAGE_GENERATION_ENABLED) {
+      res.status(503).json({ error: 'توليد الصور بالذكاء الاصطناعي متوقف مؤقتاً' });
+      return;
+    }
     try {
       const ctx = await authenticateRequest(req, { requireCredits: true, allowPreviewWithoutAuth: true });
       const body = (req.body || {}) as SplitSheetRequestBody;
@@ -1375,6 +1380,10 @@ export function createEyewearServerApp() {
 
   // 5. Gemini Batch API Bulk Processing Endpoint (50-item batch limit + 50% batch discount default vs Pro/Premium Turbo)
   app.post('/api/eyewear/batch-split-sheet', async (req: Request, res: Response) => {
+    if (!AI_IMAGE_GENERATION_ENABLED) {
+      res.status(503).json({ error: 'توليد الصور بالذكاء الاصطناعي متوقف مؤقتاً' });
+      return;
+    }
     try {
       const body = (req.body || {}) as BatchSplitRequestBody;
       const turbo = Boolean(body.turbo);
@@ -1527,6 +1536,10 @@ export function createEyewearServerApp() {
 
   // 6. Protected AI Merchant Logo Designer (strictly capped at 2 generations per merchant)
   app.post('/api/merchant/generate-logo', async (req: Request, res: Response) => {
+    if (!AI_IMAGE_GENERATION_ENABLED) {
+      res.status(503).json({ error: 'توليد الصور بالذكاء الاصطناعي متوقف مؤقتاً' });
+      return;
+    }
     try {
       const ctx = await authenticateRequest(req, { requireCredits: false });
       const body = (req.body || {}) as {

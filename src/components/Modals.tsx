@@ -11,6 +11,8 @@ import { resolveStoreFrontUrl } from '../utils/bulkFrameProcessor';
 import { optimizeImageForUpload } from '../utils/imageUploadOptimizer';
 import { recordStoreFriendShare } from '../utils/storeAnalytics';
 import { encodeCompactUploadBase64 } from '../utils/splitSheetApi';
+import { AI_IMAGE_GENERATION_ENABLED } from '../config/tryonFlags';
+import { processGlassesImage } from '../utils/glassesImagePipeline';
 
 const Eyewear3DViewer = lazy(() =>
   import('./Eyewear3DARStage').then((m) => ({ default: m.Eyewear3DViewer }))
@@ -355,8 +357,18 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
   const [previewImgUrl, setPreviewImgUrl] = useState<string | undefined>(
     resolveStoreFrontUrl(p) || p.processedImage || p.images?.[0]?.imageUrl
   );
+  const [frontCutoutUrl, setFrontCutoutUrl] = useState<string | undefined>(
+    p.tryOnFrontUrl || p.imagePath || p.modelCalibration?.tryOnFrontUrl || resolveStoreFrontUrl(p)
+  );
+  const [frontMaskUrl, setFrontMaskUrl] = useState<string | undefined>(p.modelCalibration?.lensMaskUrl);
+  const [repairedCalib, setRepairedCalib] = useState<Product['modelCalibration'] | undefined>(undefined);
+  const [sidePreviewUrl, setSidePreviewUrl] = useState<string | undefined>(
+    p.sideImagePath || p.additionalImages?.[0] || p.images?.find((im) => Math.abs(im.angleYaw) > 20)?.imageUrl
+  );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingSide, setUploadingSide] = useState(false);
   const [photoChanged, setPhotoChanged] = useState(false);
+  const [sideChanged, setSideChanged] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const opticalDims = resolveProductOpticalDimensions(p);
@@ -372,8 +384,40 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
   const handlePhotoChange = async (file: File) => {
     setUploadingPhoto(true);
     try {
+      if (!AI_IMAGE_GENERATION_ENABLED) {
+        try {
+          const isSun = categoryChoice === 'sunglasses' || categoryChoice === 'metal';
+          const lW = Math.max(35, Math.min(70, Number(lensWidth) || 52));
+          const bW = Math.max(10, Math.min(30, Number(bridgeWidth) || 18));
+          const tL = Math.max(110, Math.min(165, Number(templeLength) || 140));
+          const localRes = await processGlassesImage(file, {
+            category: isSun ? 'sun' : 'med',
+            material: categoryChoice === 'metal' ? 'metal' : 'tr_plastic',
+            frameWidthMm: 2 * lW + bW + 10,
+            opticalDimensions: `${lW}-${bW}-${tL}`,
+            angleType: 'front',
+            maxSidePx: 1200,
+            skipNeuralModel: true,
+          });
+          const [cutoutUrl, storeUrl, maskUrl] = await Promise.all([
+            uploadAssetToStorage(localRes.cutoutImage.blob, `${activeShop.id}/products/cutouts`, localRes.cutoutImage.ext || 'webp'),
+            uploadAssetToStorage(localRes.storeImage.blob, `${activeShop.id}/products/front`, localRes.storeImage.ext || 'webp'),
+            uploadAssetToStorage(localRes.lensMask.blob, `${activeShop.id}/products/masks`, 'png'),
+          ]);
+          setPreviewImgUrl(storeUrl);
+          setFrontCutoutUrl(cutoutUrl);
+          setFrontMaskUrl(maskUrl);
+          setRepairedCalib(localRes.calibration);
+          setPhotoChanged(true);
+          toast('تمت معالجة صورة الوش محلياً وتجهيزها — اضغط حفظ التعديلات ✓');
+          return;
+        } catch {
+          // Fallback to direct upload below
+        }
+      }
       const uploadedUrl = await uploadAssetToStorage(file, `${activeShop.id}/products/front`, 'webp');
       setPreviewImgUrl(uploadedUrl);
+      setFrontCutoutUrl(uploadedUrl);
       setPhotoChanged(true);
       toast('تم رفع الصورة الجديدة — اضغط حفظ التعديلات للتأكيد ✓');
     } catch (err) {
@@ -383,7 +427,41 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
     }
   };
 
+  const handleSidePhotoChange = async (file: File) => {
+    setUploadingSide(true);
+    try {
+      let blobToUpload: Blob = file;
+      let ext: 'webp' | 'png' = 'webp';
+      try {
+        const isSun = categoryChoice === 'sunglasses' || categoryChoice === 'metal';
+        const sideRes = await processGlassesImage(file, {
+          category: isSun ? 'sun' : 'med',
+          material: categoryChoice === 'metal' ? 'metal' : 'tr_plastic',
+          angleType: 'angled45',
+          maxSidePx: 1200,
+          skipNeuralModel: true,
+        });
+        blobToUpload = sideRes.storeImage.blob;
+        ext = sideRes.storeImage.ext || 'webp';
+      } catch {
+        // Use raw ready file if local processing fails
+      }
+      const uploadedSide = await uploadAssetToStorage(blobToUpload, `${activeShop.id}/products/side`, ext);
+      setSidePreviewUrl(uploadedSide);
+      setSideChanged(true);
+      toast('تم رفع وتجهيز صورة الجنب (3/4) — اضغط حفظ التعديلات ✓');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'تعذر رفع صورة الجنب');
+    } finally {
+      setUploadingSide(false);
+    }
+  };
+
   const handleReprocess = async () => {
+    if (!AI_IMAGE_GENERATION_ENABLED) {
+      toast('توليد الصور بالذكاء الاصطناعي متوقف مؤقتاً');
+      return;
+    }
     if (reprocessing) return;
     setReprocessing(true);
     try {
@@ -469,6 +547,7 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
       totalFrameWidthMm: totalW,
       modelCalibration: {
         ...(p.modelCalibration || {}),
+        ...(repairedCalib || {}),
         material: mappedMaterial,
         frameShapeTag,
         modelCode: cleanCode,
@@ -478,30 +557,69 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
         totalFrameWidthMm: totalW,
         opticalDimensions: opticalStr,
         ...(photoChanged && previewImgUrl ? { storeFrontUrl: previewImgUrl } : {}),
+        ...(photoChanged && frontCutoutUrl ? { tryOnFrontUrl: frontCutoutUrl } : {}),
+        ...(photoChanged && frontMaskUrl ? { lensMaskUrl: frontMaskUrl } : {}),
       },
       ...(photoChanged && previewImgUrl
         ? {
             processedImage: previewImgUrl,
             storeFrontUrl: previewImgUrl,
             frontCatalogPath: previewImgUrl,
+            ...(frontCutoutUrl ? { imagePath: frontCutoutUrl, tryOnFrontUrl: frontCutoutUrl } : {}),
+          }
+        : {}),
+      ...(sideChanged && sidePreviewUrl
+        ? {
+            sideImagePath: sidePreviewUrl,
+            additionalImages: [sidePreviewUrl],
           }
         : {}),
     };
 
     const nextImages =
-      photoChanged && previewImgUrl
+      (photoChanged && previewImgUrl) || (sideChanged && sidePreviewUrl)
         ? [
-            ...(p.images || []).filter((img) => img.kind === 'front_tryon'),
-            {
-              id: `img-${Date.now()}-front`,
-              productId: p.id,
-              angleYaw: 0,
-              label: 'الصورة الأمامية للكتالوج',
-              imageUrl: previewImgUrl,
-              kind: 'gallery' as const,
-              sortOrder: 1,
-            },
-            ...(p.images || []).filter((img) => img.kind !== 'front_tryon' && img.angleYaw !== 0),
+            ...(photoChanged && frontCutoutUrl
+              ? [
+                  {
+                    id: `img-${Date.now()}-tryon`,
+                    productId: p.id,
+                    angleYaw: 0,
+                    label: 'نسخة التجربة المفرّغة',
+                    imageUrl: frontCutoutUrl,
+                    originalImageUrl: previewImgUrl,
+                    lensMaskUrl: frontMaskUrl,
+                    kind: 'front_tryon' as const,
+                    sortOrder: 0,
+                  },
+                ]
+              : (p.images || []).filter((img) => img.kind === 'front_tryon')),
+            ...(photoChanged && previewImgUrl
+              ? [
+                  {
+                    id: `img-${Date.now()}-front`,
+                    productId: p.id,
+                    angleYaw: 0,
+                    label: 'الصورة الأمامية للكتالوج',
+                    imageUrl: previewImgUrl,
+                    kind: 'gallery' as const,
+                    sortOrder: 1,
+                  },
+                ]
+              : (p.images || []).filter((img) => img.kind !== 'front_tryon' && img.angleYaw === 0)),
+            ...(sideChanged && sidePreviewUrl
+              ? [
+                  {
+                    id: `img-${Date.now()}-side`,
+                    productId: p.id,
+                    angleYaw: 35,
+                    label: 'الزاوية الجانبية 3/4',
+                    imageUrl: sidePreviewUrl,
+                    kind: 'gallery' as const,
+                    sortOrder: 2,
+                  },
+                ]
+              : (p.images || []).filter((img) => img.kind !== 'front_tryon' && img.angleYaw !== 0)),
           ]
         : undefined;
 
@@ -515,39 +633,80 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
     <Modal title="تعديل بيانات النظارة" onClose={onClose}>
       <div className="space-y-4">
         {/* Field 1: Frame Thumbnail + Change Photo */}
-        <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="rounded-xl bg-white border border-slate-200 p-2 shrink-0">
-              <MiniGlasses
-                type={p.type}
-                frame={p.frame}
-                lens={p.lens}
-                w={88}
-                imageUrl={previewImgUrl}
-              />
-            </div>
-            <div className="min-w-0">
-              <div className="font-bold text-sm text-[#0F172A] truncate">{name || p.name}</div>
-              <div className="text-xs text-slate-500 font-mono truncate" dir="ltr" style={{ textAlign: 'start' }}>
-                {code || p.code}
+        <div className="rounded-2xl bg-[#F8F9FA] border border-[#E2E8F0] p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="rounded-xl bg-white border border-slate-200 p-2 shrink-0">
+                <MiniGlasses
+                  type={p.type}
+                  frame={p.frame}
+                  lens={p.lens}
+                  w={88}
+                  imageUrl={previewImgUrl}
+                />
+              </div>
+              <div className="min-w-0">
+                <div className="font-bold text-sm text-[#0F172A] truncate">{name || p.name}</div>
+                <div className="text-xs text-slate-500 font-mono truncate" dir="ltr" style={{ textAlign: 'start' }}>
+                  {code || p.code}
+                </div>
               </div>
             </div>
+
+            <label className="btn btn-g btn-sm shrink-0 cursor-pointer">
+              <I n="camera" s={14} />{' '}
+              {uploadingPhoto
+                ? 'جاري الرفع...'
+                : AI_IMAGE_GENERATION_ENABLED
+                ? 'تغيير الصورة'
+                : 'تغيير صورة الوش'}
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                disabled={uploadingPhoto}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handlePhotoChange(file);
+                }}
+              />
+            </label>
           </div>
 
-          <label className="btn btn-g btn-sm shrink-0 cursor-pointer">
-            <I n="camera" s={14} /> {uploadingPhoto ? 'جاري الرفع...' : 'تغيير الصورة'}
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              disabled={uploadingPhoto}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (file) void handlePhotoChange(file);
-              }}
-            />
-          </label>
+          {!AI_IMAGE_GENERATION_ENABLED && (
+            <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-16 h-11 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden p-1 shrink-0">
+                  {sidePreviewUrl ? (
+                    <img src={sidePreviewUrl} alt="صورة الجنب" className="max-w-full max-h-full object-contain" />
+                  ) : (
+                    <span className="text-[0.65rem] font-bold text-slate-400">3/4</span>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="font-bold text-xs text-[#0F172A]">صورة الجنب (منظر جانبي 3/4)</div>
+                  <div className="text-[0.68rem] text-slate-500 truncate">
+                    {sidePreviewUrl ? 'متوفرة — يمكنك استبدالها بصورة جاهزة' : 'غير مرفوعة بعد'}
+                  </div>
+                </div>
+              </div>
+              <label className="btn btn-g btn-sm shrink-0 cursor-pointer">
+                <I n="upload" s={14} /> {uploadingSide ? 'جاري الرفع...' : 'تغيير صورة الجنب'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  disabled={uploadingSide}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleSidePhotoChange(file);
+                  }}
+                />
+              </label>
+            </div>
+          )}
         </div>
 
         {/* Field 2: Frame Name & Code */}
@@ -683,18 +842,20 @@ function QuickEditProductModal({ p, onClose }: { p: Product; onClose: () => void
           <Switch on={isPublished} onChange={setIsPublished} />
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className={AI_IMAGE_GENERATION_ENABLED ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
+          {AI_IMAGE_GENERATION_ENABLED && (
+            <button
+              type="button"
+              disabled={reprocessing || saving}
+              onClick={handleReprocess}
+              className="btn btn-g !bg-white hover:!bg-slate-100 !text-slate-800 border border-slate-300 w-full !py-3 font-bold text-xs"
+            >
+              <I n="refresh" s={14} /> {reprocessing ? 'جاري إعادة المعالجة...' : 'إعادة المعالجة بالذكاء الاصطناعي'}
+            </button>
+          )}
           <button
             type="button"
-            disabled={reprocessing || saving}
-            onClick={handleReprocess}
-            className="btn btn-g !bg-white hover:!bg-slate-100 !text-slate-800 border border-slate-300 w-full !py-3 font-bold text-xs"
-          >
-            <I n="refresh" s={14} /> {reprocessing ? 'جاري إعادة المعالجة...' : 'إعادة المعالجة بالذكاء الاصطناعي'}
-          </button>
-          <button
-            type="button"
-            disabled={saving || uploadingPhoto || reprocessing}
+            disabled={saving || uploadingPhoto || uploadingSide || reprocessing}
             onClick={save}
             className="btn bg-[#D97706] hover:bg-[#B45309] text-white w-full !py-3 shadow-sm font-extrabold text-xs"
           >

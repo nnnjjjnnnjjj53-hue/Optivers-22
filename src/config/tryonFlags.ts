@@ -1,5 +1,8 @@
 import { detectDeviceCapabilities } from '../utils/deviceCapabilities';
 
+// Master feature switch for AI image generation (split-sheet & AI logo design)
+export const AI_IMAGE_GENERATION_ENABLED = false;
+
 // Easily tunable anatomical try-on geometry constants
 export const BRIDGE_OFFSET_DOWN_MM = 3.5;
 export const PANTOSCOPIC_TILT_DEG = 10;

@@ -24,7 +24,7 @@ import {
   generateSplitSheetViaServer,
   saveToSharedEyewearCache,
 } from '../utils/splitSheetApi';
-import { TRYON_FLAGS } from '../config/tryonFlags';
+import { AI_IMAGE_GENERATION_ENABLED, TRYON_FLAGS } from '../config/tryonFlags';
 import {
   analyzeMerchantImageQuality,
   detectHorizontalGlassesTilt,
@@ -567,6 +567,139 @@ async function sampleRoughHexFromFile(file: Blob): Promise<string> {
   }
 }
 
+interface ReadyPairDraft {
+  pairId: string;
+  name: string;
+  frontFile: File | null;
+  frontPreviewUrl: string;
+  frontWarnings: string[];
+  sideFile: File | null;
+  sidePreviewUrl: string;
+  sideWarnings: string[];
+}
+
+interface UnpairedReadyFile {
+  id: string;
+  file: File;
+  previewUrl: string;
+  warnings: string[];
+}
+
+interface ReadyTaggedFile {
+  file: File;
+  warnings: string[];
+  role: 'front' | 'side' | 'unknown';
+  stem: string;
+  displayStem: string;
+}
+
+function naturalCompareNames(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function classifyReadyFilename(filename: string): {
+  role: 'front' | 'side' | 'unknown';
+  stem: string;
+  displayStem: string;
+} {
+  const noExt = filename.replace(/\.[^/.]+$/, '').trim();
+  const frontTokens = new Set(['front', 'face', 'main', 'straight', 'وش', 'امامي', 'أمامي', 'واجهة', '1', 'a']);
+  const sideTokens = new Set(['side', 'angled', 'angle', '3-4', '3_4', '3x4', 'profile', 'temple', 'جنب', 'جانبي', 'جانب', 'مائل', '2', 'b']);
+
+  let role: 'front' | 'side' | 'unknown' = 'unknown';
+  let cleanStem = noExt;
+
+  const trailingMatch = noExt.match(/^(.+?)[-_\s.]+(front|face|main|straight|وش|امامي|أمامي|واجهة|side|angled?|3[-_]?4|3x4|profile|temple|جنب|جانبي|جانب|مائل|1|2|a|b)$/i);
+  const leadingMatch = noExt.match(/^(front|face|main|straight|وش|امامي|أمامي|واجهة|side|angled?|3[-_]?4|3x4|profile|temple|جنب|جانبي|جانب|مائل)[-_\s.]+(.+)$/i);
+
+  if (trailingMatch) {
+    const token = trailingMatch[2].toLowerCase();
+    cleanStem = trailingMatch[1];
+    if (sideTokens.has(token) || /^3[-_]?4$/i.test(token)) role = 'side';
+    else if (frontTokens.has(token)) role = 'front';
+  } else if (leadingMatch) {
+    const token = leadingMatch[1].toLowerCase();
+    cleanStem = leadingMatch[2];
+    if (sideTokens.has(token) || /^3[-_]?4$/i.test(token)) role = 'side';
+    else if (frontTokens.has(token)) role = 'front';
+  }
+
+  const displayStem = cleanStem.replace(/[-_]+/g, ' ').trim() || noExt.replace(/[-_]+/g, ' ').trim();
+  const stem = cleanStem.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/gi, '');
+  return { role, stem, displayStem };
+}
+
+function buildAutoPairsFromReadyFiles(
+  entries: Array<{ file: File; warnings: string[]; forcedRole?: 'front' | 'side' }>
+): { pairs: ReadyPairDraft[]; unpairedSides: UnpairedReadyFile[] } {
+  const sorted = [...entries].sort((a, b) => naturalCompareNames(a.file.name, b.file.name));
+  const tagged: ReadyTaggedFile[] = sorted.map((e) => {
+    const info = classifyReadyFilename(e.file.name);
+    return {
+      file: e.file,
+      warnings: e.warnings,
+      role: e.forcedRole || info.role,
+      stem: info.stem,
+      displayStem: info.displayStem,
+    };
+  });
+
+  const fronts = tagged.filter((t) => t.role === 'front');
+  const sides = tagged.filter((t) => t.role === 'side');
+  const unknowns = tagged.filter((t) => t.role === 'unknown');
+
+  const pairs: ReadyPairDraft[] = [];
+  const usedSideIndices = new Set<number>();
+  const makePairId = (idx: number) => `pair-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+
+  // 1) Match explicit front & side files by normalized filename stem
+  fronts.forEach((fItem, idx) => {
+    const matchIdx = sides.findIndex((sItem, sIdx) => !usedSideIndices.has(sIdx) && fItem.stem && sItem.stem === fItem.stem);
+    const sItem = matchIdx >= 0 ? sides[matchIdx] : undefined;
+    if (matchIdx >= 0) usedSideIndices.add(matchIdx);
+    pairs.push({
+      pairId: makePairId(idx),
+      name: fItem.displayStem || `شنبر بصري #${pairs.length + 1}`,
+      frontFile: fItem.file,
+      frontPreviewUrl: URL.createObjectURL(fItem.file),
+      frontWarnings: fItem.warnings,
+      sideFile: sItem ? sItem.file : null,
+      sidePreviewUrl: sItem ? URL.createObjectURL(sItem.file) : '',
+      sideWarnings: sItem ? sItem.warnings : [],
+    });
+  });
+
+  // 2) Sequential natural-name pairing for untagged files (front, side), (front, side)...
+  for (let i = 0; i < unknowns.length; i += 2) {
+    const fItem = unknowns[i];
+    const sItem = i + 1 < unknowns.length ? unknowns[i + 1] : undefined;
+    pairs.push({
+      pairId: makePairId(pairs.length + i),
+      name: fItem.displayStem || `شنبر بصري #${pairs.length + 1}`,
+      frontFile: fItem.file,
+      frontPreviewUrl: URL.createObjectURL(fItem.file),
+      frontWarnings: fItem.warnings,
+      sideFile: sItem ? sItem.file : null,
+      sidePreviewUrl: sItem ? URL.createObjectURL(sItem.file) : '',
+      sideWarnings: sItem ? sItem.warnings : [],
+    });
+  }
+
+  // 3) Remaining unmatched side files stay in unpaired pool so merchant can pair or inspect clearly
+  const unpairedSides: UnpairedReadyFile[] = [];
+  sides.forEach((sItem, sIdx) => {
+    if (usedSideIndices.has(sIdx)) return;
+    unpairedSides.push({
+      id: `pool-side-${Date.now()}-${sIdx}-${Math.random().toString(36).slice(2, 6)}`,
+      file: sItem.file,
+      previewUrl: URL.createObjectURL(sItem.file),
+      warnings: sItem.warnings,
+    });
+  });
+
+  return { pairs, unpairedSides };
+}
+
 export function BulkFrameUploader({
   onSaved,
   externalNewCollectionSignal = 0,
@@ -627,11 +760,21 @@ export function BulkFrameUploader({
   const [camFacing, setCamFacing] = useState<'environment' | 'user'>('environment');
   const [camError, setCamError] = useState<string | null>(null);
   const [camCapturedShots, setCamCapturedShots] = useState<
-    { id: string; file: File; previewUrl: string; warnings: string[] }[]
+    { id: string; file: File; previewUrl: string; warnings: string[]; mode: 'front' | 'side' }[]
   >([]);
   const [camWarning, setCamWarning] = useState<string | null>(null);
   const camVideoRef = useRef<HTMLVideoElement | null>(null);
   const camStreamRef = useRef<MediaStream | null>(null);
+
+  // Ready-Images Pairing Workbench State (used when AI_IMAGE_GENERATION_ENABLED === false)
+  const [readyPairs, setReadyPairs] = useState<ReadyPairDraft[]>([]);
+  const [unpairedSidePool, setUnpairedSidePool] = useState<UnpairedReadyFile[]>([]);
+  const readyPairsRef = useRef<ReadyPairDraft[]>([]);
+  const unpairedSidePoolRef = useRef<UnpairedReadyFile[]>([]);
+  readyPairsRef.current = readyPairs;
+  unpairedSidePoolRef.current = unpairedSidePool;
+  const readyFrontPickerRef = useRef<HTMLInputElement | null>(null);
+  const readySidePickerRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (externalNewCollectionSignal > 0) {
@@ -702,6 +845,13 @@ export function BulkFrameUploader({
       hideTimersRef.current = [];
       camStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       camStreamRef.current = null;
+      readyPairsRef.current.forEach((p) => {
+        if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
+        if (p.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.sidePreviewUrl);
+      });
+      unpairedSidePoolRef.current.forEach((u) => {
+        if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+      });
       itemsRef.current.forEach((it) => {
         if (it.originalThumbUrl && it.originalThumbUrl.startsWith('blob:')) {
           URL.revokeObjectURL(it.originalThumbUrl);
@@ -864,7 +1014,9 @@ export function BulkFrameUploader({
           sideCatalogBlob = sideRes.storeImage.blob;
           sideCatalogExt = sideRes.storeImage.ext || 'webp';
         } catch {
-          sideCatalogBlob = null;
+          // If ready side image fails local crop, upload the pre-cleaned side file directly
+          sideCatalogBlob = sideFile;
+          sideCatalogExt = sideFile.type?.includes('png') ? 'png' : 'webp';
         }
       }
 
@@ -1186,7 +1338,7 @@ export function BulkFrameUploader({
         if (!precomputedSplit.localFallbackOnly) {
           splitRes = precomputedSplit;
         }
-      } else if (!isUnlimitedCredits && remainingCredits <= 0) {
+      } else if (!AI_IMAGE_GENERATION_ENABLED || (!isUnlimitedCredits && remainingCredits <= 0)) {
         usedLocalFallback = true;
       } else {
         try {
@@ -1446,7 +1598,7 @@ export function BulkFrameUploader({
           )
         );
         let clipSplitSheet: { blob?: Blob; cacheHit?: boolean; cachedAssets?: any } = { cacheHit: false };
-        if (!usedLocalFallback && (isUnlimitedCredits || remainingCredits > 0)) {
+        if (AI_IMAGE_GENERATION_ENABLED && !usedLocalFallback && (isUnlimitedCredits || remainingCredits > 0)) {
           try {
             clipSplitSheet = await runWithServerTimeout(signal, STUDIO_SHEET_TIMEOUT_MS, (combinedSignal) =>
               generateSplitSheetViaServer(
@@ -1922,6 +2074,563 @@ export function BulkFrameUploader({
       toast(`تم إيقاف المعالجة عند ${successCount} نظارة`);
     } else if (successCount > 0) {
       toast(`تم تجهيز ${successCount} نظارة — راجع النتيجة واضغط "اعتماد" لنشرها في المتجر ✓`);
+      if (batchIsNewCollection && finishedBatch.length > 0) {
+        setPromoModalFrames(
+          finishedBatch.map((it) => ({
+            id: it.savedProductId || it.localId,
+            name: it.name,
+            price:
+              it.salePrice && it.salePrice > 0 && it.salePrice < it.price
+                ? it.salePrice
+                : it.price,
+            imageUrl: it.frontCatalogPath || it.imagePath || it.originalThumbUrl,
+            code: it.modelCode || it.code,
+          }))
+        );
+        setIsNewCollectionMode(false);
+      }
+    }
+  };
+
+  const validateReadyFilesQuality = async (
+    fileList: FileList | File[],
+    preWarningsByIndex?: string[][]
+  ): Promise<Array<{ file: File; warnings: string[] }>> => {
+    const rawFiles = Array.from(fileList).filter(
+      (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|avif)$/i.test(f.name)
+    );
+    if (!rawFiles.length) {
+      toast('اختر ملفات صور صالحة (PNG / JPG / WebP)');
+      return [];
+    }
+
+    if (!TRYON_FLAGS.qualityPreCheck) {
+      return rawFiles.map((file, idx) => ({ file, warnings: preWarningsByIndex?.[idx] || [] }));
+    }
+
+    const checked = await Promise.all(rawFiles.map((f) => analyzeMerchantImageQuality(f)));
+    const accepted: Array<{ file: File; warnings: string[] }> = [];
+    let rejectedCount = 0;
+    let rejectReason = '⚠️ الصورة صغيرة ومبكسلة؛ اختر صورة أوضح';
+    const collectedWarnSet = new Set<string>();
+
+    checked.forEach((qc, idx) => {
+      if (qc.rejected) {
+        rejectedCount++;
+        if (qc.rejectMessage) rejectReason = qc.rejectMessage;
+        return;
+      }
+      const mergedWarns = Array.from(new Set([...(preWarningsByIndex?.[idx] || []), ...qc.warnings]));
+      mergedWarns.forEach((w) => collectedWarnSet.add(w));
+      accepted.push({ file: rawFiles[idx], warnings: mergedWarns });
+    });
+
+    if (rejectedCount > 0) {
+      setValidationAlert(rejectReason);
+      toast(rejectReason);
+    }
+    if (collectedWarnSet.size > 0) {
+      const warnText = Array.from(collectedWarnSet).join(' · ');
+      setQualityNotice(warnText);
+      toast(warnText);
+    }
+
+    return accepted;
+  };
+
+  const handleReadyFilesMixedSelected = async (
+    fileList: FileList | File[],
+    opts?: { preWarningsByIndex?: string[][]; forcedRoles?: Array<'front' | 'side' | undefined> }
+  ) => {
+    setValidationAlert(null);
+    setQualityNotice(null);
+    const accepted = await validateReadyFilesQuality(fileList, opts?.preWarningsByIndex);
+    if (!accepted.length) return;
+
+    const existingEntries: Array<{ file: File; warnings: string[]; forcedRole?: 'front' | 'side' }> = [];
+    readyPairsRef.current.forEach((p) => {
+      if (p.frontFile) existingEntries.push({ file: p.frontFile, warnings: p.frontWarnings, forcedRole: 'front' });
+      if (p.sideFile) existingEntries.push({ file: p.sideFile, warnings: p.sideWarnings, forcedRole: 'side' });
+      if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
+      if (p.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.sidePreviewUrl);
+    });
+    unpairedSidePoolRef.current.forEach((u) => {
+      existingEntries.push({ file: u.file, warnings: u.warnings, forcedRole: 'side' });
+      if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+    });
+
+    const newEntries = accepted.map((item, idx) => ({
+      file: item.file,
+      warnings: item.warnings,
+      forcedRole: opts?.forcedRoles?.[idx],
+    }));
+
+    const { pairs, unpairedSides } = buildAutoPairsFromReadyFiles([...existingEntries, ...newEntries]);
+    setReadyPairs(pairs);
+    setUnpairedSidePool(unpairedSides);
+
+    const incompleteCount = pairs.filter((p) => !p.frontFile || !p.sideFile).length;
+    if (incompleteCount > 0 || unpairedSides.length > 0) {
+      toast('تم ترتيب الصور بالأسماء — راجع الاقتران وأكمل الصور الناقصة قبل البدء');
+    } else {
+      toast(`تم اقتران ${pairs.length} نظارة (وش + جنب) بالأسماء بنجاح ✓`);
+    }
+  };
+
+  const handleReadyBatchRoleSelected = async (fileList: FileList | File[], role: 'front' | 'side') => {
+    setValidationAlert(null);
+    setQualityNotice(null);
+    const accepted = await validateReadyFilesQuality(fileList);
+    if (!accepted.length) return;
+    const sorted = [...accepted].sort((a, b) => naturalCompareNames(a.file.name, b.file.name));
+
+    if (role === 'front') {
+      const nextPairs = [...readyPairsRef.current];
+      sorted.forEach((entry) => {
+        const emptyFrontIdx = nextPairs.findIndex((p) => !p.frontFile);
+        const info = classifyReadyFilename(entry.file.name);
+        if (emptyFrontIdx >= 0) {
+          nextPairs[emptyFrontIdx] = {
+            ...nextPairs[emptyFrontIdx],
+            name: nextPairs[emptyFrontIdx].name || info.displayStem || `شنبر بصري #${emptyFrontIdx + 1}`,
+            frontFile: entry.file,
+            frontPreviewUrl: URL.createObjectURL(entry.file),
+            frontWarnings: entry.warnings,
+          };
+        } else {
+          nextPairs.push({
+            pairId: `pair-${Date.now()}-${nextPairs.length}-${Math.random().toString(36).slice(2, 6)}`,
+            name: info.displayStem || `شنبر بصري #${nextPairs.length + 1}`,
+            frontFile: entry.file,
+            frontPreviewUrl: URL.createObjectURL(entry.file),
+            frontWarnings: entry.warnings,
+            sideFile: null,
+            sidePreviewUrl: '',
+            sideWarnings: [],
+          });
+        }
+      });
+      setReadyPairs(nextPairs);
+      toast(`تمت إضافة ${sorted.length} صورة وش — أضف صور الجنب أو راجع الاقتران`);
+      return;
+    }
+
+    // role === 'side': match stems first, then fill missing side slots in order, leftovers go to unpairedSidePool
+    const nextPairs = [...readyPairsRef.current];
+    const remainingSides: Array<{ file: File; warnings: string[] }> = [];
+    sorted.forEach((entry) => {
+      const sInfo = classifyReadyFilename(entry.file.name);
+      const stemMatchIdx = nextPairs.findIndex((p) => {
+        if (p.sideFile || !p.frontFile) return false;
+        const fInfo = classifyReadyFilename(p.frontFile.name);
+        return Boolean(sInfo.stem && fInfo.stem === sInfo.stem);
+      });
+      if (stemMatchIdx >= 0) {
+        nextPairs[stemMatchIdx] = {
+          ...nextPairs[stemMatchIdx],
+          sideFile: entry.file,
+          sidePreviewUrl: URL.createObjectURL(entry.file),
+          sideWarnings: entry.warnings,
+        };
+      } else {
+        remainingSides.push(entry);
+      }
+    });
+
+    const poolExtras: UnpairedReadyFile[] = [];
+    remainingSides.forEach((entry, idx) => {
+      const missingSideIdx = nextPairs.findIndex((p) => !p.sideFile);
+      if (missingSideIdx >= 0) {
+        nextPairs[missingSideIdx] = {
+          ...nextPairs[missingSideIdx],
+          sideFile: entry.file,
+          sidePreviewUrl: URL.createObjectURL(entry.file),
+          sideWarnings: entry.warnings,
+        };
+      } else {
+        poolExtras.push({
+          id: `pool-side-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          file: entry.file,
+          previewUrl: URL.createObjectURL(entry.file),
+          warnings: entry.warnings,
+        });
+      }
+    });
+
+    setReadyPairs(nextPairs);
+    if (poolExtras.length > 0) {
+      setUnpairedSidePool((prev) => [...prev, ...poolExtras]);
+    }
+    toast(`تمت إضافة ${sorted.length} صورة جنب واقترانها بالنظارات المتاحة ✓`);
+  };
+
+  const handleSetPairSlotFile = async (pairId: string, role: 'front' | 'side', file: File) => {
+    setValidationAlert(null);
+    const accepted = await validateReadyFilesQuality([file]);
+    if (!accepted.length) return;
+    const entry = accepted[0];
+    const info = classifyReadyFilename(entry.file.name);
+    setReadyPairs((prev) =>
+      prev.map((p) => {
+        if (p.pairId !== pairId) return p;
+        if (role === 'front') {
+          if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
+          return {
+            ...p,
+            name: p.name.startsWith('شنبر بصري') && info.displayStem ? info.displayStem : p.name || info.displayStem,
+            frontFile: entry.file,
+            frontPreviewUrl: URL.createObjectURL(entry.file),
+            frontWarnings: entry.warnings,
+          };
+        }
+        if (p.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.sidePreviewUrl);
+        return {
+          ...p,
+          sideFile: entry.file,
+          sidePreviewUrl: URL.createObjectURL(entry.file),
+          sideWarnings: entry.warnings,
+        };
+      })
+    );
+  };
+
+  const handleSwapPairFrontAndSide = (pairId: string) => {
+    setReadyPairs((prev) =>
+      prev.map((p) => {
+        if (p.pairId !== pairId) return p;
+        return {
+          ...p,
+          frontFile: p.sideFile,
+          frontPreviewUrl: p.sidePreviewUrl,
+          frontWarnings: p.sideWarnings,
+          sideFile: p.frontFile,
+          sidePreviewUrl: p.frontPreviewUrl,
+          sideWarnings: p.frontWarnings,
+        };
+      })
+    );
+  };
+
+  const handleAssignUnpairedSideToPair = (pairId: string, poolId: string) => {
+    const picked = unpairedSidePoolRef.current.find((u) => u.id === poolId);
+    if (!picked) return;
+    setUnpairedSidePool((prev) => prev.filter((u) => u.id !== poolId));
+    setReadyPairs((prev) =>
+      prev.map((p) => {
+        if (p.pairId !== pairId) return p;
+        if (p.sideFile && p.sidePreviewUrl) {
+          // Put displaced side back into pool
+          setUnpairedSidePool((pool) => [
+            ...pool,
+            {
+              id: `pool-side-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              file: p.sideFile!,
+              previewUrl: p.sidePreviewUrl,
+              warnings: p.sideWarnings,
+            },
+          ]);
+        }
+        return {
+          ...p,
+          sideFile: picked.file,
+          sidePreviewUrl: picked.previewUrl,
+          sideWarnings: picked.warnings,
+        };
+      })
+    );
+  };
+
+  const handleReorderReadyPairsByFilename = () => {
+    const entries: Array<{ file: File; warnings: string[]; forcedRole?: 'front' | 'side' }> = [];
+    readyPairsRef.current.forEach((p) => {
+      if (p.frontFile) entries.push({ file: p.frontFile, warnings: p.frontWarnings });
+      if (p.sideFile) entries.push({ file: p.sideFile, warnings: p.sideWarnings });
+      if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
+      if (p.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.sidePreviewUrl);
+    });
+    unpairedSidePoolRef.current.forEach((u) => {
+      entries.push({ file: u.file, warnings: u.warnings, forcedRole: 'side' });
+      if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+    });
+    const { pairs, unpairedSides } = buildAutoPairsFromReadyFiles(entries);
+    setReadyPairs(pairs);
+    setUnpairedSidePool(unpairedSides);
+    toast('تم إعادة ترتيب واقتران الصور بالاسم ✓');
+  };
+
+  const handleRemoveReadyPair = (pairId: string) => {
+    setReadyPairs((prev) => {
+      const target = prev.find((p) => p.pairId === pairId);
+      if (target) {
+        if (target.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(target.frontPreviewUrl);
+        if (target.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(target.sidePreviewUrl);
+      }
+      return prev.filter((p) => p.pairId !== pairId);
+    });
+  };
+
+  const handleClearReadyPairs = () => {
+    readyPairsRef.current.forEach((p) => {
+      if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
+      if (p.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.sidePreviewUrl);
+    });
+    unpairedSidePoolRef.current.forEach((u) => {
+      if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+    });
+    setReadyPairs([]);
+    setUnpairedSidePool([]);
+    setValidationAlert(null);
+  };
+
+  const handleAddEmptyReadyPair = () => {
+    setValidationAlert(null);
+    setReadyPairs((prev) => [
+      ...prev,
+      {
+        pairId: `pair-${Date.now()}-${prev.length}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `شنبر بصري #${prev.length + 1}`,
+        frontFile: null,
+        frontPreviewUrl: '',
+        frontWarnings: [],
+        sideFile: null,
+        sidePreviewUrl: '',
+        sideWarnings: [],
+      },
+    ]);
+  };
+
+  const handleSubmitReadyPairs = async () => {
+    setValidationAlert(null);
+    const currentPairs = readyPairsRef.current;
+    const currentPool = unpairedSidePoolRef.current;
+
+    if (!currentPairs.length) {
+      const msg = 'يرجى رفع صورتين لكل نظارة (صورة الوش + صورة الجنب) أولاً.';
+      setValidationAlert(msg);
+      toast(msg);
+      return;
+    }
+
+    const incompletePairs = currentPairs.filter((p) => !p.frontFile || !p.sideFile);
+    if (incompletePairs.length > 0) {
+      const msg = `⚠️ لا يمكن قبول الدفعة: يوجد ${incompletePairs.length} نظارة بصورة ناقصة (مطلوب صورة الوش + صورة الجنب لكل نظارة). أكمل الصور الناقصة أو احذف الصف غير المكتمل.`;
+      setValidationAlert(msg);
+      toast(msg);
+      return;
+    }
+
+    if (currentPool.length > 0) {
+      const msg = `⚠️ يوجد ${currentPool.length} صورة جنب غير مقترنة بأي نظارة — اقرنها بنظارة أو احذفها قبل الإرسال.`;
+      setValidationAlert(msg);
+      toast(msg);
+      return;
+    }
+
+    if (currentPairs.length > MAX_BATCH_SIZE) {
+      const msg = `الحد الأقصى للدفعة الواحدة هو ${MAX_BATCH_SIZE} نظارة. لديك ${currentPairs.length} — قسّم الرفع على دفعات.`;
+      setValidationAlert(msg);
+      toast(msg);
+      return;
+    }
+
+    const remainingCapacity = Math.max(0, maxProducts - activeShopProductsCount);
+    if (!isAdmin && !activeShop.isDemoAdminStore && safeAiCreditsLimit < 99999 && currentPairs.length > remainingCapacity) {
+      const msg = `متاح في باقتك حتى ${maxProducts} نظارة (المستخدم حالياً ${activeShopProductsCount}). متاح لإضافة ${remainingCapacity} نظارة فقط — قم بشحن باقة إضافية أو ترقية الباقة.`;
+      setValidationAlert(msg);
+      setOutOfCreditsModal('capacity');
+      toast(msg);
+      return;
+    }
+
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    const seedNum = Math.floor(2000 + Math.random() * 6000);
+    const defaultPrice = Math.max(0, Number(bulkPrice) || 950);
+    const batchIsNewCollection = isNewCollectionMode;
+    const batchNewCollectionUntil = batchIsNewCollection
+      ? new Date(Date.now() + 7 * 86400000).toISOString()
+      : undefined;
+
+    const initialCards: BulkFrameItem[] = currentPairs.map((pair, idx) => {
+      const frontFile = pair.frontFile!;
+      const sideFile = pair.sideFile!;
+      const mergedWarnings = Array.from(new Set([...pair.frontWarnings, ...pair.sideWarnings]));
+      return {
+        localId: `ready-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        sourceFile: frontFile,
+        sideSourceFile: sideFile,
+        originalThumbUrl: URL.createObjectURL(frontFile),
+        status: 'enhancing',
+        stageLabel: 'جاري قراءة الأبعاد والمعالجة المحلية...',
+        approved: false,
+        isPublished: false,
+        name: (pair.name || '').trim() || cleanNameFromFile(frontFile.name, idx),
+        code: `FR-${seedNum + idx}`,
+        price: defaultPrice,
+        frameType: 'prescription',
+        subCategory: 'optical',
+        frameWidthMm: bulkWidthMm,
+        opticalDimensions: bulkOpticalDim,
+        keepLensBranding: Boolean(platformSettings.allowMerchantLensBrandingToggle && keepLensBranding),
+        fitScale: 1.0,
+        eyeLineOffset: 0.04,
+        cat: 'med',
+        material: 'tr_plastic',
+        type: 'wayfarer',
+        aspectRatio: 2.4,
+        frameHexColor: '#1f2937',
+        frameOpacity: 1.0,
+        reprocessing: true,
+        isNewCollection: batchIsNewCollection,
+        newCollectionUntil: batchNewCollectionUntil,
+        lensTint: 'clear',
+        qualityWarnings: mergedWarnings.length ? mergedWarnings : undefined,
+      };
+    });
+
+    // Clear staging drafts cleanly now that files are handed to queue
+    currentPairs.forEach((p) => {
+      if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
+      if (p.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.sidePreviewUrl);
+    });
+    setReadyPairs([]);
+    setUnpairedSidePool([]);
+
+    setItems((prev) => [...prev, ...initialCards]);
+    setProcessing(true);
+    setIsQueueModalOpen(true);
+    setCancelled(false);
+    setProgress({ done: 0, total: initialCards.length });
+    setVisibleLimit((lim) => Math.max(lim, PAGE_SIZE));
+
+    const authMeta = await buildClientAuthMeta().catch(() => ({
+      authToken: null,
+      shopId: activeShop.id,
+      role: session?.role || 'merchant',
+      planTier: activeShop.planTier || 'basic',
+      isDemoAdminStore: Boolean(activeShop.isDemoAdminStore),
+    }));
+
+    // Step 1: Free Text OCR (gemini-3.5-flash-lite) + pHash + Local Tint + Tilt Check
+    const classifiedCards = [...initialCards];
+    let classifyIdx = 0;
+    const runClassifyWorker = async () => {
+      while (classifyIdx < classifiedCards.length && !ctrl.signal.aborted) {
+        const i = classifyIdx++;
+        const c = classifiedCards[i];
+        if (!c?.sourceFile) continue;
+        try {
+          const [ocr, phash, colorVar, localTint, tiltInfo] = await Promise.all([
+            extractOpticalDimensionsViaServer(c.sourceFile, ctrl.signal, authMeta).catch(() => null),
+            computePerceptualHash(c.sourceFile).catch(() => ''),
+            computeFrameColorVariance(c.sourceFile).catch(() => ({
+              isPatterned: false,
+              colorFamily: 'other' as const,
+              dominantHex: c.frameHexColor || '#1f2937',
+            })),
+            estimateLensTintLocally(c.sourceFile).catch(() => 'clear' as const),
+            TRYON_FLAGS.tiltSuggestion
+              ? detectHorizontalGlassesTilt(c.sourceFile).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+
+          const resolvedMode: EyewearFrameMode =
+            ocr?.autoFrameMode || (localTint === 'tinted' ? 'sunglasses' : 'prescription');
+          const resolvedTint: 'clear' | 'tinted' =
+            ocr?.lensTint ||
+            (resolvedMode === 'sunglasses' || resolvedMode === 'clip_on' ? 'tinted' : localTint);
+          const resolvedSub: EyewearSubMode =
+            resolvedMode === 'sunglasses' || resolvedTint === 'tinted' ? 'sun' : 'optical';
+          const resolvedCat = resolveCatFromMode(resolvedMode, resolvedSub);
+          const resolvedMaterial: FrameMaterial = resolvedMode === 'metal' ? 'metal' : 'tr_plastic';
+          const fallbackWidth = resolvedMode === 'kids' ? 122 : c.frameWidthMm;
+          const widthMm =
+            ocr?.totalFrameWidthMm ||
+            (ocr?.lensWidthMm || ocr?.bridgeWidthMm
+              ? 2 * (ocr?.lensWidthMm || 52) + (ocr?.bridgeWidthMm || 18) + 10
+              : fallbackWidth);
+
+          classifiedCards[i] = {
+            ...c,
+            name: applyModelCodeToName(c.name, ocr?.modelCode, c.sourceFile?.name),
+            frameType: resolvedMode,
+            subCategory: resolvedSub,
+            cat: resolvedCat,
+            material: resolvedMaterial,
+            type: resolvedMaterial === 'metal' ? 'rimless' : 'wayfarer',
+            lensTint: resolvedTint,
+            modelCode: ocr?.modelCode || undefined,
+            isCrystalFrame: Boolean(ocr?.isCrystalFrame),
+            lensWidthMm: ocr?.lensWidthMm || undefined,
+            bridgeWidthMm: ocr?.bridgeWidthMm || undefined,
+            templeLengthMm: ocr?.templeLengthMm || undefined,
+            totalFrameWidthMm: widthMm,
+            frameWidthMm: widthMm,
+            ocrFound: Boolean(ocr?.found),
+            preOcrChecked: true,
+            frameShapeTag: ocr?.frameShape || undefined,
+            isPatterned: Boolean(ocr?.isPatterned || colorVar.isPatterned),
+            colorFamily: ocr?.colorFamily && ocr.colorFamily !== 'other' ? ocr.colorFamily : colorVar.colorFamily,
+            frameHexColor: colorVar.dominantHex || c.frameHexColor,
+            opticalDimensions: formatOpticalString(
+              ocr?.lensWidthMm,
+              ocr?.bridgeWidthMm,
+              ocr?.templeLengthMm,
+              c.opticalDimensions
+            ),
+            phash: phash || undefined,
+            tiltDetectedDeg: tiltInfo?.shouldSuggest ? tiltInfo.detectedAngleDeg : undefined,
+            tiltCorrectionDeg: tiltInfo?.shouldSuggest ? tiltInfo.correctionDeg : undefined,
+            tiltBeforeThumbUrl: tiltInfo?.shouldSuggest ? c.originalThumbUrl : undefined,
+            tiltAfterPreviewUrl: tiltInfo?.shouldSuggest ? tiltInfo.afterPreviewUrl : undefined,
+            tiltPreviewSide: tiltInfo?.shouldSuggest ? 'after' : undefined,
+          };
+        } catch {
+          // Keep defaults if OCR fails
+        }
+      }
+    };
+    await Promise.all([runClassifyWorker(), runClassifyWorker()]);
+
+    if (ctrl.signal.aborted) {
+      setProcessing(false);
+      return;
+    }
+
+    const initialIdSet = new Set(initialCards.map((x) => x.localId));
+    setItems((prev) => [
+      ...prev.filter((p) => !initialIdSet.has(p.localId)),
+      ...classifiedCards,
+    ]);
+
+    // Step 2: Run local processGlassesImage on front + save sideImagePath + 3D calibration + dimensions (zero AI image calls, zero credits)
+    let doneCount = 0;
+    let successCount = 0;
+    const finishedBatch: BulkFrameItem[] = [];
+    let qIdx = 0;
+    const runLocalWorker = async () => {
+      while (qIdx < classifiedCards.length && !ctrl.signal.aborted) {
+        const c = classifiedCards[qIdx++];
+        const finished = await processSingleCard(c, ctrl.signal, { localFallbackOnly: true });
+        if (finished) {
+          finishedBatch.push(finished);
+          successCount++;
+        }
+        doneCount++;
+        setProgress({ done: doneCount, total: classifiedCards.length });
+      }
+    };
+    const workerCount = Math.min(2, Math.max(1, classifiedCards.length));
+    await Promise.all(Array.from({ length: workerCount }, () => runLocalWorker()));
+
+    setProcessing(false);
+    if (ctrl.signal.aborted) {
+      setCancelled(true);
+      toast(`تم إيقاف المعالجة عند ${successCount} نظارة`);
+    } else if (successCount > 0) {
+      toast(`تم تجهيز ${successCount} نظارة محلياً بدون خصم رصيد — راجع النتيجة واضغط "اعتماد" لنشرها ✓`);
       if (batchIsNewCollection && finishedBatch.length > 0) {
         setPromoModalFrames(
           finishedBatch.map((it) => ({
@@ -2451,6 +3160,7 @@ export function BulkFrameUploader({
           file,
           previewUrl: URL.createObjectURL(file),
           warnings: qc.warnings,
+          mode: stencilMode,
         },
       ]);
       return;
@@ -2463,6 +3173,7 @@ export function BulkFrameUploader({
         file,
         previewUrl: URL.createObjectURL(file),
         warnings: [],
+        mode: stencilMode,
       },
     ]);
   };
@@ -2481,10 +3192,18 @@ export function BulkFrameUploader({
     if (!camCapturedShots.length) return;
     const files = camCapturedShots.map((s) => s.file);
     const warns = camCapturedShots.map((s) => s.warnings);
+    const roles = camCapturedShots.map((s) => s.mode);
     camCapturedShots.forEach((s) => URL.revokeObjectURL(s.previewUrl));
     setCamCapturedShots([]);
     setCamWarning(null);
     setCameraModalOpen(false);
+    if (!AI_IMAGE_GENERATION_ENABLED) {
+      await handleReadyFilesMixedSelected(files, {
+        preWarningsByIndex: warns,
+        forcedRoles: roles,
+      });
+      return;
+    }
     await handleFilesSelected(files, {
       allowSingleFromCamera: true,
       preWarningsByIndex: warns,
@@ -2528,11 +3247,46 @@ export function BulkFrameUploader({
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) {
-            void handleFilesSelected(e.target.files);
+            if (AI_IMAGE_GENERATION_ENABLED) {
+              void handleFilesSelected(e.target.files);
+            } else {
+              void handleReadyFilesMixedSelected(e.target.files);
+            }
           }
           e.target.value = '';
         }}
       />
+
+      {!AI_IMAGE_GENERATION_ENABLED && (
+        <>
+          <input
+            ref={readyFrontPickerRef}
+            type="file"
+            multiple
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleReadyBatchRoleSelected(e.target.files, 'front');
+              }
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={readySidePickerRef}
+            type="file"
+            multiple
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleReadyBatchRoleSelected(e.target.files, 'side');
+              }
+              e.target.value = '';
+            }}
+          />
+        </>
+      )}
 
       {/* Admin-Only Hidden File Picker for Local 16:9 Split-Sheet Chroma Test */}
       {isAdmin === true && (
@@ -2619,20 +3373,314 @@ export function BulkFrameUploader({
         )}
       </button>
 
-      {/* Bottom Clean Box: Unified Smart Upload CTA */}
-      <button
-        type="button"
-        onClick={openUnifiedPicker}
-        disabled={processing}
-        className="w-full rounded-2xl border-2 border-dashed border-[#0284C7]/50 bg-gradient-to-l from-sky-50 via-white to-amber-50/40 hover:border-[#0284C7] hover:shadow-md p-5 sm:p-6 text-center transition cursor-pointer flex flex-col items-center justify-center gap-2.5 disabled:opacity-60"
-      >
-        <div className="w-12 h-12 rounded-2xl bg-[#0284C7] text-white flex items-center justify-center shadow-sm">
-          <I n="upload" s={24} />
+      {/* Bottom Clean Box: AI Mode vs Ready Front+Side Images Mode */}
+      {AI_IMAGE_GENERATION_ENABLED ? (
+        <button
+          type="button"
+          onClick={openUnifiedPicker}
+          disabled={processing}
+          className="w-full rounded-2xl border-2 border-dashed border-[#0284C7]/50 bg-gradient-to-l from-sky-50 via-white to-amber-50/40 hover:border-[#0284C7] hover:shadow-md p-5 sm:p-6 text-center transition cursor-pointer flex flex-col items-center justify-center gap-2.5 disabled:opacity-60"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-[#0284C7] text-white flex items-center justify-center shadow-sm">
+            <I n="upload" s={24} />
+          </div>
+          <div className="text-base sm:text-lg font-extrabold text-[#0F172A]">
+            اضغط هنا لاختيار صور النظارات (من 2 إلى 50 صورة)
+          </div>
+        </button>
+      ) : (
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={openUnifiedPicker}
+            disabled={processing}
+            className="w-full rounded-2xl border-2 border-dashed border-[#0284C7]/50 bg-gradient-to-l from-sky-50 via-white to-amber-50/40 hover:border-[#0284C7] hover:shadow-md p-5 sm:p-6 text-center transition cursor-pointer flex flex-col items-center justify-center gap-2 disabled:opacity-60"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-[#0284C7] text-white flex items-center justify-center shadow-sm">
+              <I n="upload" s={24} />
+            </div>
+            <div className="text-base sm:text-lg font-extrabold text-[#0F172A]">
+              اضغط هنا لرفع صور النظارات الجاهزة (صورة الوش + صورة الجنب لكل نظارة)
+            </div>
+            <div className="text-xs text-slate-600 max-w-xl leading-5">
+              ارفع صورتين لكل نظارة بخلفية مسطحة نظيفة: <b>صورة الوش</b> (واجهة مستقيمة) و<b>صورة الجنب</b> (منظر جانبي 3/4). يتم الترتيب والاقتران تلقائياً بالاسم بدون خصم أي كريديت AI.
+            </div>
+          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              disabled={processing}
+              onClick={() => readyFrontPickerRef.current?.click()}
+              className="px-3 py-2.5 rounded-xl bg-white hover:bg-sky-50 border border-slate-300 hover:border-[#0284C7] text-xs font-extrabold text-[#0F172A] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <I n="upload" s={14} c="text-[#0284C7]" />
+              <span>رفع صور الوش فقط (أمامي)</span>
+            </button>
+            <button
+              type="button"
+              disabled={processing}
+              onClick={() => readySidePickerRef.current?.click()}
+              className="px-3 py-2.5 rounded-xl bg-white hover:bg-sky-50 border border-slate-300 hover:border-[#0284C7] text-xs font-extrabold text-[#0F172A] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <I n="upload" s={14} c="text-[#0284C7]" />
+              <span>رفع صور الجنب فقط (3/4)</span>
+            </button>
+            <button
+              type="button"
+              disabled={processing}
+              onClick={handleAddEmptyReadyPair}
+              className="px-3 py-2.5 rounded-xl bg-white hover:bg-amber-50 border border-slate-300 hover:border-[#D97706] text-xs font-extrabold text-[#0F172A] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <I n="plus" s={14} c="text-[#D97706]" />
+              <span>إضافة نظارة جديدة (صورتان)</span>
+            </button>
+          </div>
+
+          {(readyPairs.length > 0 || unpairedSidePool.length > 0) && (
+            <div className="rounded-2xl bg-white border-2 border-[#0284C7]/35 p-3.5 sm:p-4 space-y-3 shadow-xs">
+              {(() => {
+                const completeCount = readyPairs.filter((p) => p.frontFile && p.sideFile).length;
+                const incompleteCount = readyPairs.length - completeCount;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
+                    <div>
+                      <div className="font-extrabold text-sm text-[#0F172A]">
+                        مراجعة واقتران صور الوش والجنب قبل البدء ({readyPairs.length} نظارة)
+                      </div>
+                      <div className="text-[0.72rem] text-slate-600 mt-0.5">
+                        مكتملة: <b className="text-emerald-700">{completeCount}</b> · ناقصة:{' '}
+                        <b className={incompleteCount > 0 ? 'text-rose-600' : 'text-slate-600'}>{incompleteCount}</b>
+                        {unpairedSidePool.length > 0 && (
+                          <>
+                            {' '}
+                            · صور جنب غير مقترنة: <b className="text-amber-700">{unpairedSidePool.length}</b>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleReorderReadyPairsByFilename}
+                        className="px-2.5 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0284C7] text-xs font-extrabold cursor-pointer"
+                      >
+                        إعادة الترتيب بالاسم 🔄
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearReadyPairs}
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold cursor-pointer"
+                      >
+                        مسح الكل
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {unpairedSidePool.length > 0 && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-2.5 space-y-2">
+                  <div className="text-xs font-extrabold text-amber-950">
+                    صور جنب إضافية غير مقترنة ({unpairedSidePool.length}) — اخترها من قائمة "صورة الجنب" داخل أي نظارة أو احذف الفائض:
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {unpairedSidePool.map((u) => (
+                      <div
+                        key={u.id}
+                        className="flex items-center gap-2 rounded-lg bg-white border border-amber-200 px-2 py-1 text-[0.68rem]"
+                      >
+                        <img src={u.previewUrl} alt={u.file.name} className="w-9 h-7 object-contain" />
+                        <span className="max-w-[110px] truncate font-mono" dir="ltr">
+                          {u.file.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
+                            setUnpairedSidePool((prev) => prev.filter((x) => x.id !== u.id));
+                          }}
+                          className="text-rose-600 font-extrabold cursor-pointer px-1"
+                          title="حذف"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid sm:grid-cols-2 gap-3 max-h-[420px] overflow-y-auto pe-1">
+                {readyPairs.map((pair, idx) => {
+                  const isMissing = !pair.frontFile || !pair.sideFile;
+                  return (
+                    <div
+                      key={pair.pairId}
+                      className={
+                        'rounded-2xl p-3 border space-y-2.5 bg-[#F8F9FA] ' +
+                        (isMissing ? 'border-rose-400 ring-1 ring-rose-200' : 'border-emerald-300')
+                      }
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                          <span className="px-2 py-0.5 rounded-lg bg-[#0F172A] text-white text-[0.65rem] font-extrabold shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <input
+                            className="inp !py-1 !px-2 text-xs font-bold flex-1 min-w-0"
+                            value={pair.name}
+                            onChange={(e) =>
+                              setReadyPairs((prev) =>
+                                prev.map((x) => (x.pairId === pair.pairId ? { ...x, name: e.target.value } : x))
+                              )
+                            }
+                            placeholder="اسم النظارة"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleSwapPairFrontAndSide(pair.pairId)}
+                            title="تبديل صورة الوش مع صورة الجنب"
+                            className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            ↔️
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveReadyPair(pair.pairId)}
+                            title="حذف الصف"
+                            className="w-7 h-7 rounded-lg bg-rose-600 text-white text-xs font-extrabold flex items-center justify-center cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        {/* Front Slot */}
+                        <div
+                          className={
+                            'rounded-xl p-2 border bg-white flex flex-col gap-1.5 ' +
+                            (pair.frontFile ? 'border-slate-200' : 'border-dashed border-rose-400 bg-rose-50/40')
+                          }
+                        >
+                          <div className="text-[0.66rem] font-extrabold text-[#0F172A] flex items-center justify-between">
+                            <span>صورة الوش (أمامي)</span>
+                            {!pair.frontFile && <span className="text-rose-600">ناقصة!</span>}
+                          </div>
+                          <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
+                            {pair.frontPreviewUrl ? (
+                              <img
+                                src={pair.frontPreviewUrl}
+                                alt="صورة الوش"
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            ) : (
+                              <span className="text-[0.65rem] font-bold text-rose-600 text-center">
+                                ارفع صورة الوش
+                              </span>
+                            )}
+                          </div>
+                          {pair.frontFile && (
+                            <div className="text-[0.6rem] text-slate-500 truncate font-mono" dir="ltr">
+                              {pair.frontFile.name}
+                            </div>
+                          )}
+                          <label className="btn btn-g btn-sm !py-1 text-[0.68rem] justify-center cursor-pointer">
+                            <span>{pair.frontFile ? 'تغيير الوش' : 'اختيار صورة الوش'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) void handleSetPairSlotFile(pair.pairId, 'front', f);
+                              }}
+                            />
+                          </label>
+                        </div>
+
+                        {/* Side Slot */}
+                        <div
+                          className={
+                            'rounded-xl p-2 border bg-white flex flex-col gap-1.5 ' +
+                            (pair.sideFile ? 'border-slate-200' : 'border-dashed border-rose-400 bg-rose-50/40')
+                          }
+                        >
+                          <div className="text-[0.66rem] font-extrabold text-[#0F172A] flex items-center justify-between">
+                            <span>صورة الجنب (3/4)</span>
+                            {!pair.sideFile && <span className="text-rose-600">ناقصة!</span>}
+                          </div>
+                          <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
+                            {pair.sidePreviewUrl ? (
+                              <img
+                                src={pair.sidePreviewUrl}
+                                alt="صورة الجنب"
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            ) : (
+                              <span className="text-[0.65rem] font-bold text-rose-600 text-center">
+                                ارفع صورة الجنب
+                              </span>
+                            )}
+                          </div>
+                          {pair.sideFile && (
+                            <div className="text-[0.6rem] text-slate-500 truncate font-mono" dir="ltr">
+                              {pair.sideFile.name}
+                            </div>
+                          )}
+                          <label className="btn btn-g btn-sm !py-1 text-[0.68rem] justify-center cursor-pointer">
+                            <span>{pair.sideFile ? 'تغيير الجنب' : 'اختيار صورة الجنب'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) void handleSetPairSlotFile(pair.pairId, 'side', f);
+                              }}
+                            />
+                          </label>
+                          {unpairedSidePool.length > 0 && (
+                            <select
+                              className="inp !py-1 !px-1.5 text-[0.65rem]"
+                              value=""
+                              onChange={(e) => {
+                                if (e.target.value) handleAssignUnpairedSideToPair(pair.pairId, e.target.value);
+                              }}
+                            >
+                              <option value="">قرن من صور الجنب المتاحة...</option>
+                              {unpairedSidePool.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.file.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={processing}
+                onClick={() => void handleSubmitReadyPairs()}
+                className="btn bg-[#D97706] hover:bg-[#B45309] text-white w-full !py-3 text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                <I n="check" s={16} /> بدء معالجة وتجهيز ({readyPairs.length}) نظارة محلياً ✓
+              </button>
+            </div>
+          )}
         </div>
-        <div className="text-base sm:text-lg font-extrabold text-[#0F172A]">
-          اضغط هنا لاختيار صور النظارات (من 2 إلى 50 صورة)
-        </div>
-      </button>
+      )}
 
       {TRYON_FLAGS.liveShootingStencil && (
         <div className="flex flex-wrap items-center justify-center pt-0.5">

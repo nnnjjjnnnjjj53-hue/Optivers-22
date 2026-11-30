@@ -27,6 +27,7 @@ import { PWAInstallButton } from '../components/PWAInstallPrompt';
 import { useDebouncedValue } from '../utils/queryCache';
 import { resolveAngled45Url, resolveStoreFrontUrl } from '../utils/bulkFrameProcessor';
 import { PASSWORD_STRENGTH_ERROR_AR, checkPasswordStrength } from '../utils/passwordStrength';
+import { AI_IMAGE_GENERATION_ENABLED } from '../config/tryonFlags';
 
 const BulkFrameUploader = lazy(() =>
   import('../components/BulkFrameUploader').then((m) => ({ default: m.BulkFrameUploader }))
@@ -1571,6 +1572,10 @@ export function MerchantPage() {
   };
 
   const handleGenerateAiLogo = async (file: File) => {
+    if (!AI_IMAGE_GENERATION_ENABLED) {
+      toast('توليد الصور بالذكاء الاصطناعي متوقف مؤقتاً');
+      return;
+    }
     if (aiLogoUsed >= 2) {
       toast('تم استهلاك الحد الأقصى لتصميم اللوجو بالذكاء الاصطناعي (محاولتان)');
       return;
@@ -3942,15 +3947,21 @@ export function MerchantPage() {
                   )}
                   <div>
                     <div className="text-xs font-extrabold text-[#0F172A]">لوجو المحل</div>
-                    <div className="text-[0.68rem] text-slate-500">ارفع شعاراً جاهزاً أو صوّر يافطة المحل</div>
+                    <div className="text-[0.68rem] text-slate-500">
+                      {AI_IMAGE_GENERATION_ENABLED
+                        ? 'ارفع شعاراً جاهزاً أو صوّر يافطة المحل'
+                        : 'ارفع شعاراً جاهزاً للمتجر'}
+                    </div>
                   </div>
                 </div>
-                <span className="badge b-info text-[0.65rem]" dir="ltr">
-                  AI: {aiLogoRemaining} / 2
-                </span>
+                {AI_IMAGE_GENERATION_ENABLED && (
+                  <span className="badge b-info text-[0.65rem]" dir="ltr">
+                    AI: {aiLogoRemaining} / 2
+                  </span>
+                )}
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-2">
+              <div className={AI_IMAGE_GENERATION_ENABLED ? 'grid sm:grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
                 <label className="btn btn-g btn-sm cursor-pointer text-xs justify-center">
                   <I n="upload" s={14} /> رفع صورة اللوجو
                   <input
@@ -3965,35 +3976,37 @@ export function MerchantPage() {
                   />
                 </label>
 
-                <label
-                  className={
-                    'btn btn-sm text-xs justify-center ' +
-                    (aiLogoUsed >= 2 || aiLogoBusy
-                      ? 'bg-slate-200 text-slate-500 cursor-not-allowed pointer-events-none'
-                      : 'bg-[#0284C7] hover:bg-[#0369A1] text-white cursor-pointer')
-                  }
-                >
-                  <I n="spark" s={14} />
-                  <span>
-                    {aiLogoBusy
-                      ? 'جاري تصميم اللوجو...'
-                      : aiLogoUsed >= 2
-                      ? 'اكتمل حد AI (2/2)'
-                      : 'صوّر يافطة المحل لتصميم لوجو بالـ AI ✨'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    disabled={aiLogoUsed >= 2 || aiLogoBusy}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) void handleGenerateAiLogo(f);
-                    }}
-                  />
-                </label>
+                {AI_IMAGE_GENERATION_ENABLED && (
+                  <label
+                    className={
+                      'btn btn-sm text-xs justify-center ' +
+                      (aiLogoUsed >= 2 || aiLogoBusy
+                        ? 'bg-slate-200 text-slate-500 cursor-not-allowed pointer-events-none'
+                        : 'bg-[#0284C7] hover:bg-[#0369A1] text-white cursor-pointer')
+                    }
+                  >
+                    <I n="spark" s={14} />
+                    <span>
+                      {aiLogoBusy
+                        ? 'جاري تصميم اللوجو...'
+                        : aiLogoUsed >= 2
+                        ? 'اكتمل حد AI (2/2)'
+                        : 'صوّر يافطة المحل لتصميم لوجو بالـ AI ✨'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      disabled={aiLogoUsed >= 2 || aiLogoBusy}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleGenerateAiLogo(f);
+                      }}
+                    />
+                  </label>
+                )}
               </div>
             </div>
 

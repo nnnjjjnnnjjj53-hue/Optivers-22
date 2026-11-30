@@ -240,19 +240,71 @@ function checkVisualMatchRateLimit(ipKey: string): { allowed: boolean; remaining
   return { allowed: true, remaining: Math.max(0, VISUAL_MATCH_MAX_REQUESTS - prev.length), retryAfterSec: 0 };
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || !apiKey.trim()) {
+function getGeminiClient(kind: 'text' | 'image' = 'text'): GoogleGenAI {
+  const primaryKey =
+    kind === 'image' ? process.env.GEMINI_API_KEY_IMAGES : process.env.GEMINI_API_KEY;
+  const fallbackKey = kind === 'image' ? process.env.GEMINI_API_KEY : '';
+  const apiKey =
+    (primaryKey && primaryKey.trim()) || (fallbackKey && fallbackKey.trim()) || '';
+
+  if (!apiKey) {
     throw new Error('مفتاح Gemini API المدفوع غير مفعّل بعد — يرجى إضافته من Settings > Secrets.');
   }
   return new GoogleGenAI({
-    apiKey: apiKey.trim(),
+    apiKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+function isGeminiQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    const msg = typeof err === 'string' ? err : '';
+    return /\b429\b|resource_exhausted|quota|too many requests|rate.?limit/i.test(msg);
+  }
+  const obj = err as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    message?: unknown;
+    error?: { code?: unknown; status?: unknown; message?: unknown };
+  };
+  if (
+    obj.status === 429 ||
+    obj.statusCode === 429 ||
+    obj.code === 429 ||
+    obj.error?.code === 429 ||
+    obj.error?.status === 'RESOURCE_EXHAUSTED'
+  ) {
+    return true;
+  }
+  const combined = [obj.message, obj.error?.message]
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ');
+  return /\b429\b|resource_exhausted|quota|too many requests|rate.?limit/i.test(combined);
+}
+
+function resolveTextGeminiErrorResponse(
+  err: unknown,
+  fallbackMessage: string
+): { status: number; message: string } {
+  const code = (err as Error & { statusCode?: number }).statusCode;
+  const rawMessage = err instanceof Error ? err.message : fallbackMessage;
+  if (typeof code === 'number' && code >= 400) {
+    if (code === 429 && !rawMessage.includes('الحد المسموح')) {
+      return { status: 429, message: 'الخدمة مشغولة حالياً، حاول بعد قليل' };
+    }
+    return { status: code, message: rawMessage };
+  }
+  if (isGeminiQuotaError(err)) {
+    return { status: 429, message: 'الخدمة مشغولة حالياً، حاول بعد قليل' };
+  }
+  const status =
+    rawMessage.includes('GEMINI_API_KEY') || rawMessage.includes('Settings > Secrets') ? 503 : 500;
+  return { status, message: rawMessage };
 }
 
 export function isLocalPreviewMode(): boolean {
@@ -1014,7 +1066,7 @@ export function createEyewearServerApp() {
       }
 
       const safeMimeType = ALLOWED_MIME_TYPES.has(rawMime) ? rawMime : 'image/jpeg';
-      const ai = getGeminiClient();
+      const ai = getGeminiClient('text');
 
       const response = await ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
@@ -1148,12 +1200,10 @@ export function createEyewearServerApp() {
         raw_text: typeof parsed.raw_text === 'string' ? parsed.raw_text.slice(0, 64) : null,
       });
     } catch (err) {
-      const code = (err as Error & { statusCode?: number }).statusCode;
-      const message =
-        err instanceof Error ? err.message : 'تعذّر فحص مقاسات النظارة عبر الخادم';
-      const status =
-        code ||
-        (message.includes('GEMINI_API_KEY') || message.includes('Settings > Secrets') ? 503 : 500);
+      const { status, message } = resolveTextGeminiErrorResponse(
+        err,
+        'تعذّر فحص مقاسات النظارة عبر الخادم'
+      );
       res.status(status).json({ error: message });
     }
   });
@@ -1276,7 +1326,7 @@ export function createEyewearServerApp() {
           ? 2 * lensWidthMm + bridgeWidthMm + 10
           : clampIntInRange(body.totalFrameWidthMm, 95, 175);
 
-      const ai = getGeminiClient();
+      const ai = getGeminiClient('image');
       const prompt = buildEyewearSplitSheetPrompt({
         frameType,
         subCategory,
@@ -1365,7 +1415,7 @@ export function createEyewearServerApp() {
       };
       batchJobsStore.set(jobId, job);
 
-      const ai = getGeminiClient();
+      const ai = getGeminiClient('image');
 
 
 
@@ -1532,7 +1582,7 @@ export function createEyewearServerApp() {
         return;
       }
 
-      const ai = getGeminiClient();
+      const ai = getGeminiClient('image');
       const prompt = [
         `Design a minimalist, luxury optical storefront vector emblem logo for "${shopName}" inspired by the storefront signboard photo attached.`,
         'Rules:',
@@ -1668,7 +1718,7 @@ export function createEyewearServerApp() {
       }
 
       const safeMimeType = ALLOWED_MIME_TYPES.has(rawMime) ? rawMime : 'image/jpeg';
-      const ai = getGeminiClient();
+      const ai = getGeminiClient('text');
 
       const response = await ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
@@ -1771,11 +1821,10 @@ export function createEyewearServerApp() {
         },
       });
     } catch (err) {
-      const code = (err as Error & { statusCode?: number }).statusCode;
-      const message = err instanceof Error ? err.message : 'تعذر تحليل الصورة حالياً — حاول مرة أخرى.';
-      const status =
-        code ||
-        (message.includes('GEMINI_API_KEY') || message.includes('Settings > Secrets') ? 503 : 500);
+      const { status, message } = resolveTextGeminiErrorResponse(
+        err,
+        'تعذر تحليل الصورة حالياً — حاول مرة أخرى.'
+      );
       res.status(status).json({ error: message });
     }
   });
@@ -1802,7 +1851,7 @@ export function createEyewearServerApp() {
 
       const safeMimeType = ALLOWED_MIME_TYPES.has(rawMime) ? rawMime : 'image/jpeg';
       const todayIso = new Date().toISOString().slice(0, 10);
-      const ai = getGeminiClient();
+      const ai = getGeminiClient('text');
 
       const response = await ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
@@ -1937,12 +1986,10 @@ export function createEyewearServerApp() {
 
       res.json({ ok: true, customers });
     } catch (err) {
-      const code = (err as Error & { statusCode?: number }).statusCode;
-      const message =
-        err instanceof Error ? err.message : 'تعذر قراءة صورة الدفتر حالياً — حاول بصورة أوضح.';
-      const status =
-        code ||
-        (message.includes('GEMINI_API_KEY') || message.includes('Settings > Secrets') ? 503 : 500);
+      const { status, message } = resolveTextGeminiErrorResponse(
+        err,
+        'تعذر قراءة صورة الدفتر حالياً — حاول بصورة أوضح.'
+      );
       res.status(status).json({ error: message });
     }
   });

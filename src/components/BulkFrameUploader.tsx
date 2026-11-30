@@ -24,6 +24,13 @@ import {
   generateSplitSheetViaServer,
   saveToSharedEyewearCache,
 } from '../utils/splitSheetApi';
+import { TRYON_FLAGS } from '../config/tryonFlags';
+import {
+  analyzeMerchantImageQuality,
+  detectHorizontalGlassesTilt,
+  enhanceCapturedStencilCanvas,
+  rotateImageFileByDegrees,
+} from '../utils/merchantImageQuality';
 import { CutoutWorkerOutput } from '../workers/cutoutWorker';
 import { deleteDraftFrame, loadDraftFrames, PersistedDraftFrame, saveDraftFrame } from '../utils/draftStorage';
 import { Eyewear3DViewer } from './Eyewear3DARStage';
@@ -126,6 +133,25 @@ interface BulkFrameItem {
   newCollectionUntil?: string;
   lensTint?: 'clear' | 'tinted';
   preOcrChecked?: boolean;
+  qualityWarnings?: string[];
+  tiltDetectedDeg?: number;
+  tiltCorrectionDeg?: number;
+  tiltBeforeThumbUrl?: string;
+  tiltAfterPreviewUrl?: string;
+  tiltPreviewSide?: 'before' | 'after';
+  tiltApplied?: boolean;
+  tiltBusy?: boolean;
+  preTiltFile?: File;
+  preTiltAssets?: {
+    imagePath?: string;
+    frontCatalogPath?: string;
+    sideImagePath?: string;
+    maskUrl?: string;
+    aspectRatio: number;
+    frameHexColor: string;
+    frameOpacity: number;
+    calibration?: ModelCalibration;
+  };
 }
 
 const FRAME_MODES: {
@@ -591,8 +617,21 @@ export function BulkFrameUploader({
   const autoGroupColors = true;
   const [keepLensBranding, setKeepLensBranding] = useState<boolean>(false);
   const [validationAlert, setValidationAlert] = useState<string | null>(null);
+  const [qualityNotice, setQualityNotice] = useState<string | null>(null);
   const [isNewCollectionMode, setIsNewCollectionMode] = useState(false);
   const [promoModalFrames, setPromoModalFrames] = useState<CollectionPosterFrame[] | null>(null);
+
+  // Live Stencil Camera Modal state
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [stencilMode, setStencilMode] = useState<'front' | 'side'>('front');
+  const [camFacing, setCamFacing] = useState<'environment' | 'user'>('environment');
+  const [camError, setCamError] = useState<string | null>(null);
+  const [camCapturedShots, setCamCapturedShots] = useState<
+    { id: string; file: File; previewUrl: string; warnings: string[] }[]
+  >([]);
+  const [camWarning, setCamWarning] = useState<string | null>(null);
+  const camVideoRef = useRef<HTMLVideoElement | null>(null);
+  const camStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     if (externalNewCollectionSignal > 0) {
@@ -661,14 +700,70 @@ export function BulkFrameUploader({
       abortRef.current?.abort();
       hideTimersRef.current.forEach((id) => window.clearTimeout(id));
       hideTimersRef.current = [];
+      camStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      camStreamRef.current = null;
       itemsRef.current.forEach((it) => {
         if (it.originalThumbUrl && it.originalThumbUrl.startsWith('blob:')) {
           URL.revokeObjectURL(it.originalThumbUrl);
+        }
+        if (it.tiltBeforeThumbUrl && it.tiltBeforeThumbUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(it.tiltBeforeThumbUrl);
+        }
+        if (it.tiltAfterPreviewUrl && it.tiltAfterPreviewUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(it.tiltAfterPreviewUrl);
         }
         if (it.glbPreviewUrl) URL.revokeObjectURL(it.glbPreviewUrl);
       });
     };
   }, []);
+
+  // Manage live stencil camera stream lifecycle
+  useEffect(() => {
+    if (!cameraModalOpen || !TRYON_FLAGS.liveShootingStencil) {
+      camStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      camStreamRef.current = null;
+      return;
+    }
+    let active = true;
+    setCamError(null);
+    const startCam = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setCamError('المتصفح لا يدعم تشغيل الكاميرا المباشرة');
+          return;
+        }
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: camFacing }, width: { ideal: 1600 }, height: { ideal: 1200 } },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+        if (!active) {
+          stream.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
+        camStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+        camStreamRef.current = stream;
+        if (camVideoRef.current) {
+          camVideoRef.current.srcObject = stream;
+          await camVideoRef.current.play().catch(() => {});
+        }
+      } catch {
+        if (active) {
+          setCamError('تعذر فتح الكاميرا — تأكد من منح إذن الكاميرا للمتصفح');
+        }
+      }
+    };
+    void startCam();
+    return () => {
+      active = false;
+      camStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      camStreamRef.current = null;
+    };
+  }, [cameraModalOpen, camFacing]);
 
   const visibleItems = useMemo(() => items.slice(0, visibleLimit), [items, visibleLimit]);
   const hasMoreItems = items.length > visibleLimit;
@@ -1498,17 +1593,61 @@ export function BulkFrameUploader({
     return await processSingleCard(siblingCard, signal);
   };
 
-  const handleFilesSelected = async (fileList: FileList | File[]) => {
+  const handleFilesSelected = async (
+    fileList: FileList | File[],
+    opts?: { allowSingleFromCamera?: boolean; preWarningsByIndex?: string[][] }
+  ) => {
     setValidationAlert(null);
-    const files = Array.from(fileList).filter(
+    setQualityNotice(null);
+    const rawFiles = Array.from(fileList).filter(
       (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|avif)$/i.test(f.name)
     );
-    if (!files.length) {
+    if (!rawFiles.length) {
       toast('اختر ملفات صور صالحة (PNG / JPG / WebP)');
       return;
     }
 
-    const minAllowed = canSingleQuickUpload || isAdmin ? 1 : 2;
+    // Local Canvas Pre-Processing Quality Check (size <500 reject, 500-800 warn, dark/glare warn)
+    let files: File[] = rawFiles;
+    const warningsPerFile: string[][] = rawFiles.map((_, idx) => opts?.preWarningsByIndex?.[idx] || []);
+    if (TRYON_FLAGS.qualityPreCheck) {
+      const checked = await Promise.all(rawFiles.map((f) => analyzeMerchantImageQuality(f)));
+      const accepted: File[] = [];
+      const acceptedWarnings: string[][] = [];
+      let rejectedCount = 0;
+      let rejectReason = '⚠️ الصورة صغيرة ومبكسلة؛ اختر صورة أوضح';
+      const collectedWarnSet = new Set<string>();
+
+      checked.forEach((qc, idx) => {
+        if (qc.rejected) {
+          rejectedCount++;
+          if (qc.rejectMessage) rejectReason = qc.rejectMessage;
+          return;
+        }
+        const mergedWarns = Array.from(new Set([...(warningsPerFile[idx] || []), ...qc.warnings]));
+        mergedWarns.forEach((w) => collectedWarnSet.add(w));
+        accepted.push(rawFiles[idx]);
+        acceptedWarnings.push(mergedWarns);
+      });
+
+      if (rejectedCount > 0) {
+        setValidationAlert(rejectReason);
+        toast(rejectReason);
+        if (!accepted.length) return;
+      }
+
+      if (collectedWarnSet.size > 0) {
+        const warnText = Array.from(collectedWarnSet).join(' · ');
+        setQualityNotice(warnText);
+        toast(warnText);
+      }
+
+      files = accepted;
+      warningsPerFile.length = 0;
+      acceptedWarnings.forEach((w) => warningsPerFile.push(w));
+    }
+
+    const minAllowed = opts?.allowSingleFromCamera || canSingleQuickUpload || isAdmin ? 1 : 2;
     if (files.length < minAllowed) {
       const msg = `الحد الأدنى لدفعة الرفع هو ${minAllowed} صور (من 2 إلى 50 صورة). اخترت ${files.length} فقط.`;
       setValidationAlert(msg);
@@ -1571,6 +1710,7 @@ export function BulkFrameUploader({
       isNewCollection: batchIsNewCollection,
       newCollectionUntil: batchNewCollectionUntil,
       lensTint: 'clear',
+      qualityWarnings: warningsPerFile[idx]?.length ? warningsPerFile[idx] : undefined,
     }));
 
     setItems((prev) => [...prev, ...initialCards]);
@@ -1587,7 +1727,7 @@ export function BulkFrameUploader({
       planTier: activeShop.planTier || 'basic',
       isDemoAdminStore: Boolean(activeShop.isDemoAdminStore),
     }));
-    // Step 1: Smart Auto-Classification (OCR + auto_frame_mode + lens_tint) + pHash + Local Fallbacks (concurrency = 2)
+    // Step 1: Smart Auto-Classification (OCR + auto_frame_mode + lens_tint) + pHash + Local Fallbacks + Tilt Suggestion (concurrency = 2)
     const classifiedCards = [...initialCards];
     let classifyIdx = 0;
     const runClassifyWorker = async () => {
@@ -1596,7 +1736,7 @@ export function BulkFrameUploader({
         const c = classifiedCards[i];
         if (!c?.sourceFile) continue;
         try {
-          const [ocr, phash, colorVar, localTint] = await Promise.all([
+          const [ocr, phash, colorVar, localTint, tiltInfo] = await Promise.all([
             extractOpticalDimensionsViaServer(c.sourceFile, ctrl.signal, authMeta).catch(() => null),
             computePerceptualHash(c.sourceFile).catch(() => ''),
             computeFrameColorVariance(c.sourceFile).catch(() => ({
@@ -1605,6 +1745,9 @@ export function BulkFrameUploader({
               dominantHex: c.frameHexColor || '#1f2937',
             })),
             estimateLensTintLocally(c.sourceFile).catch(() => 'clear' as const),
+            TRYON_FLAGS.tiltSuggestion
+              ? detectHorizontalGlassesTilt(c.sourceFile).catch(() => null)
+              : Promise.resolve(null),
           ]);
 
           const resolvedMode: EyewearFrameMode =
@@ -1653,6 +1796,11 @@ export function BulkFrameUploader({
               c.opticalDimensions
             ),
             phash: phash || undefined,
+            tiltDetectedDeg: tiltInfo?.shouldSuggest ? tiltInfo.detectedAngleDeg : undefined,
+            tiltCorrectionDeg: tiltInfo?.shouldSuggest ? tiltInfo.correctionDeg : undefined,
+            tiltBeforeThumbUrl: tiltInfo?.shouldSuggest ? c.originalThumbUrl : undefined,
+            tiltAfterPreviewUrl: tiltInfo?.shouldSuggest ? tiltInfo.afterPreviewUrl : undefined,
+            tiltPreviewSide: tiltInfo?.shouldSuggest ? 'after' : undefined,
           };
         } catch {
           // Non-blocking auto-classification — keep defaults
@@ -1968,6 +2116,12 @@ export function BulkFrameUploader({
           if (x.originalThumbUrl && x.originalThumbUrl.startsWith('blob:')) {
             URL.revokeObjectURL(x.originalThumbUrl);
           }
+          if (x.tiltBeforeThumbUrl && x.tiltBeforeThumbUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(x.tiltBeforeThumbUrl);
+          }
+          if (x.tiltAfterPreviewUrl && x.tiltAfterPreviewUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(x.tiltAfterPreviewUrl);
+          }
           if (x.glbPreviewUrl) URL.revokeObjectURL(x.glbPreviewUrl);
         });
         const remaining = prev.filter((x) => !idSet.has(x.localId));
@@ -2175,10 +2329,178 @@ export function BulkFrameUploader({
     toast(`تم إرفاق مجسم 3D (.glb): ${file.name} ✓`);
   };
 
+  const handleApplyTiltCorrection = async (localId: string) => {
+    const it = itemsRef.current.find((x) => x.localId === localId);
+    if (!it || !it.sourceFile || !it.tiltCorrectionDeg || it.tiltBusy) return;
+    if (Math.abs(it.tiltCorrectionDeg) < 1 || Math.abs(it.tiltCorrectionDeg) > 15) return;
+
+    const snapshotPreTiltFile = it.preTiltFile || it.sourceFile;
+    const snapshotPreTiltAssets = it.preTiltAssets || {
+      imagePath: it.imagePath,
+      frontCatalogPath: it.frontCatalogPath,
+      sideImagePath: it.sideImagePath,
+      maskUrl: it.maskUrl,
+      aspectRatio: it.aspectRatio,
+      frameHexColor: it.frameHexColor,
+      frameOpacity: it.frameOpacity,
+      calibration: it.calibration,
+    };
+
+    setItems((prev) =>
+      prev.map((x) =>
+        x.localId === localId
+          ? { ...x, tiltBusy: true, preTiltFile: snapshotPreTiltFile, preTiltAssets: snapshotPreTiltAssets }
+          : x
+      )
+    );
+
+    try {
+      const rotatedFile = await rotateImageFileByDegrees(snapshotPreTiltFile, it.tiltCorrectionDeg);
+      const resetCard: BulkFrameItem = {
+        ...it,
+        sourceFile: rotatedFile,
+        preTiltFile: snapshotPreTiltFile,
+        preTiltAssets: snapshotPreTiltAssets,
+        tiltApplied: true,
+        tiltBusy: false,
+        approved: false,
+        isPublished: false,
+      };
+      setItems((prev) => prev.map((x) => (x.localId === localId ? resetCard : x)));
+      await processSingleCard(resetCard);
+      toast(`تم تعديل ميل النظارة (${Math.abs(it.tiltCorrectionDeg).toFixed(1)}°) ✓`);
+    } catch {
+      setItems((prev) => prev.map((x) => (x.localId === localId ? { ...x, tiltBusy: false } : x)));
+      toast('تعذر تطبيق تعديل الميل — يمكنك المتابعة بالصورة الحالية');
+    }
+  };
+
+  const handleUndoTiltCorrection = (localId: string) => {
+    const it = itemsRef.current.find((x) => x.localId === localId);
+    if (!it || !it.preTiltFile || !it.preTiltAssets) return;
+    const restored: BulkFrameItem = {
+      ...it,
+      sourceFile: it.preTiltFile,
+      imagePath: it.preTiltAssets.imagePath,
+      frontCatalogPath: it.preTiltAssets.frontCatalogPath,
+      sideImagePath: it.preTiltAssets.sideImagePath,
+      maskUrl: it.preTiltAssets.maskUrl,
+      aspectRatio: it.preTiltAssets.aspectRatio,
+      frameHexColor: it.preTiltAssets.frameHexColor,
+      frameOpacity: it.preTiltAssets.frameOpacity,
+      calibration: it.preTiltAssets.calibration,
+      tiltApplied: false,
+      tiltBusy: false,
+      stageLabel: 'تم التراجع عن تعديل الميل ✓',
+    };
+    setItems((prev) => prev.map((x) => (x.localId === localId ? restored : x)));
+    syncItemToProduct(restored, true);
+    toast('تم التراجع وإرجاع الصورة الأصلية ✓');
+  };
+
+  const handleCaptureStencilShot = async () => {
+    const video = camVideoRef.current;
+    if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      toast('الكاميرا غير جاهزة بعد');
+      return;
+    }
+    setCamWarning(null);
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, w, h);
+
+    // Light Unsharp Mask + alpha channel cleanup without changing frame RGB colors
+    enhanceCapturedStencilCanvas(c);
+
+    const blob = await new Promise<Blob | null>((resolve) => c.toBlob((b) => resolve(b), 'image/png', 1));
+    c.width = 0;
+    c.height = 0;
+    if (!blob) {
+      toast('تعذر التقاط الصورة');
+      return;
+    }
+
+    const file = new File(
+      [blob],
+      `stencil-${stencilMode}-${Date.now()}.png`,
+      { type: 'image/png' }
+    );
+
+    if (TRYON_FLAGS.qualityPreCheck) {
+      const qc = await analyzeMerchantImageQuality(file);
+      if (qc.rejected) {
+        const msg = qc.rejectMessage || '⚠️ الصورة صغيرة ومبكسلة؛ اختر صورة أوضح';
+        setCamWarning(msg);
+        toast(msg);
+        return;
+      }
+      if (qc.warnings.length > 0) {
+        const wMsg = qc.warnings.join(' · ');
+        setCamWarning(wMsg);
+        toast(wMsg);
+      }
+      setCamCapturedShots((prev) => [
+        ...prev,
+        {
+          id: `shot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+          warnings: qc.warnings,
+        },
+      ]);
+      return;
+    }
+
+    setCamCapturedShots((prev) => [
+      ...prev,
+      {
+        id: `shot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        warnings: [],
+      },
+    ]);
+  };
+
+  const closeCameraModal = () => {
+    setCamCapturedShots((prev) => {
+      prev.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+      return [];
+    });
+    setCamWarning(null);
+    setCamError(null);
+    setCameraModalOpen(false);
+  };
+
+  const submitCameraModalShots = async () => {
+    if (!camCapturedShots.length) return;
+    const files = camCapturedShots.map((s) => s.file);
+    const warns = camCapturedShots.map((s) => s.warnings);
+    camCapturedShots.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+    setCamCapturedShots([]);
+    setCamWarning(null);
+    setCameraModalOpen(false);
+    await handleFilesSelected(files, {
+      allowSingleFromCamera: true,
+      preWarningsByIndex: warns,
+    });
+  };
+
   const handleFinishReview = () => {
     items.forEach((it) => {
       if (it.originalThumbUrl && it.originalThumbUrl.startsWith('blob:')) {
         URL.revokeObjectURL(it.originalThumbUrl);
+      }
+      if (it.tiltBeforeThumbUrl && it.tiltBeforeThumbUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(it.tiltBeforeThumbUrl);
+      }
+      if (it.tiltAfterPreviewUrl && it.tiltAfterPreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(it.tiltAfterPreviewUrl);
       }
       if (it.glbPreviewUrl) URL.revokeObjectURL(it.glbPreviewUrl);
     });
@@ -2312,6 +2634,24 @@ export function BulkFrameUploader({
         </div>
       </button>
 
+      {TRYON_FLAGS.liveShootingStencil && (
+        <div className="flex flex-wrap items-center justify-center pt-0.5">
+          <button
+            type="button"
+            disabled={processing}
+            onClick={() => {
+              setValidationAlert(null);
+              setCamWarning(null);
+              setCameraModalOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-sky-50 border border-slate-300 hover:border-[#0284C7] text-[#0F172A] text-xs font-extrabold shadow-xs transition cursor-pointer disabled:opacity-50"
+          >
+            <I n="camera" s={16} c="text-[#0284C7]" />
+            <span>تصوير مباشر بالكاميرا (شابلونة توجيه وش وجنب)</span>
+          </button>
+        </div>
+      )}
+
       {/* Compact Options & Quota Strip (Auto-Color Grouping runs silently) */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
         <div className="flex flex-wrap items-center gap-2">
@@ -2348,6 +2688,22 @@ export function BulkFrameUploader({
             className="text-rose-700 hover:text-rose-950 font-bold cursor-pointer"
           >
             إغلاق
+          </button>
+        </div>
+      )}
+
+      {qualityNotice && (
+        <div
+          role="status"
+          className="rounded-xl bg-amber-50 border border-amber-300 text-amber-900 px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2"
+        >
+          <span>{qualityNotice}</span>
+          <button
+            type="button"
+            onClick={() => setQualityNotice(null)}
+            className="text-amber-800 hover:text-amber-950 font-bold cursor-pointer"
+          >
+            إخفاء
           </button>
         </div>
       )}
@@ -2531,6 +2887,12 @@ export function BulkFrameUploader({
                           if (it.originalThumbUrl && it.originalThumbUrl.startsWith('blob:')) {
                             URL.revokeObjectURL(it.originalThumbUrl);
                           }
+                          if (it.tiltBeforeThumbUrl && it.tiltBeforeThumbUrl.startsWith('blob:')) {
+                            URL.revokeObjectURL(it.tiltBeforeThumbUrl);
+                          }
+                          if (it.tiltAfterPreviewUrl && it.tiltAfterPreviewUrl.startsWith('blob:')) {
+                            URL.revokeObjectURL(it.tiltAfterPreviewUrl);
+                          }
                           if (it.glbPreviewUrl) URL.revokeObjectURL(it.glbPreviewUrl);
                           if (it.savedProductId) void softDeleteProductById(it.savedProductId);
                           void deleteDraftFrame(it.localId);
@@ -2650,6 +3012,73 @@ export function BulkFrameUploader({
                       تنبيه مراجعة: {it.qualityNoteAr || 'يُنصح بمراجعة حواف الإطار قبل الاعتماد'}
                     </div>
                   )}
+
+                  {/* Local Pre-Check Warnings (Resolution 500-800 / Lighting / Glare) */}
+                  {TRYON_FLAGS.qualityPreCheck && it.qualityWarnings && it.qualityWarnings.length > 0 && (
+                    <div className="rounded-xl bg-amber-50/90 border border-amber-200 px-2.5 py-1.5 text-[0.68rem] text-amber-900 font-semibold space-y-0.5">
+                      {it.qualityWarnings.map((wMsg, wIdx) => (
+                        <div key={wIdx}>{wMsg}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Non-Automatic Horizontal Tilt Correction Suggestion (1°..15° only, with Before/After & Undo) */}
+                  {TRYON_FLAGS.tiltSuggestion &&
+                    it.tiltCorrectionDeg &&
+                    Math.abs(it.tiltCorrectionDeg) >= 1 &&
+                    Math.abs(it.tiltCorrectionDeg) <= 15 && (
+                      <div className="rounded-xl bg-sky-50/80 border border-sky-200 p-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[0.7rem] font-extrabold text-slate-800">
+                            {it.tiltApplied
+                              ? `تم تعديل الميل (${Math.abs(it.tiltDetectedDeg || 0).toFixed(1)}°) ✓`
+                              : `اكتُشف ميل أفقي (${Math.abs(it.tiltDetectedDeg || 0).toFixed(1)}°)`}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {!it.tiltApplied ? (
+                              <button
+                                type="button"
+                                disabled={isEnhancing || it.tiltBusy}
+                                onClick={() => void handleApplyTiltCorrection(it.localId)}
+                                className="px-2.5 py-1 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-[0.68rem] font-extrabold cursor-pointer transition"
+                              >
+                                {it.tiltBusy ? 'جاري التعديل...' : 'تعديل الميل تلقائياً'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isEnhancing || it.tiltBusy}
+                                onClick={() => handleUndoTiltCorrection(it.localId)}
+                                className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-[0.68rem] font-extrabold cursor-pointer transition"
+                              >
+                                تراجع
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {it.tiltBeforeThumbUrl && it.tiltAfterPreviewUrl && (
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <div className="rounded-lg bg-white border border-slate-200 p-1 text-center">
+                              <div className="text-[0.58rem] font-bold text-slate-500 mb-0.5">قبل</div>
+                              <img
+                                src={it.tiltBeforeThumbUrl}
+                                alt="معاينة قبل التعديل"
+                                className="h-12 w-full object-contain mx-auto"
+                              />
+                            </div>
+                            <div className="rounded-lg bg-white border border-sky-300 p-1 text-center">
+                              <div className="text-[0.58rem] font-bold text-[#0284C7] mb-0.5">بعد</div>
+                              <img
+                                src={it.tiltAfterPreviewUrl}
+                                alt="معاينة بعد التعديل"
+                                className="h-12 w-full object-contain mx-auto"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                   {/* Quick Name, Price, Optional Sale Price & Code/ModelCode */}
                   <div className="grid grid-cols-12 gap-1.5">
@@ -3130,6 +3559,149 @@ export function BulkFrameUploader({
           </button>,
           document.body
         )}
+      {/* Live Shooting Stencil Camera Modal */}
+      {TRYON_FLAGS.liveShootingStencil && cameraModalOpen && (
+        <Modal title="التصوير المباشر بشابلونة النظارة" onClose={closeCameraModal} w="max-w-xl">
+          <div className="space-y-3" dir="rtl">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setStencilMode('front')}
+                  className={
+                    'px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition ' +
+                    (stencilMode === 'front' ? 'bg-[#0284C7] text-white shadow-xs' : 'text-slate-700')
+                  }
+                >
+                  وش (أمامي)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStencilMode('side')}
+                  className={
+                    'px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition ' +
+                    (stencilMode === 'side' ? 'bg-[#0284C7] text-white shadow-xs' : 'text-slate-700')
+                  }
+                >
+                  جنب (3/4)
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCamFacing((f) => (f === 'environment' ? 'user' : 'environment'))}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                تبديل الكاميرا
+              </button>
+            </div>
+
+            <div className="relative rounded-2xl overflow-hidden bg-slate-950 aspect-[4/3] border border-slate-300 flex items-center justify-center">
+              <video
+                ref={camVideoRef}
+                playsInline
+                muted
+                autoPlay
+                className="w-full h-full object-cover"
+              />
+
+              {/* Light SVG Glasses Stencil Guide Overlay */}
+              {!camError && (
+                <svg
+                  viewBox="0 0 400 220"
+                  className="absolute inset-0 w-full h-full pointer-events-none opacity-75"
+                  fill="none"
+                >
+                  {stencilMode === 'front' ? (
+                    <g stroke="#38BDF8" strokeWidth="2.2" strokeDasharray="7 5">
+                      <rect x="44" y="62" width="128" height="92" rx="28" />
+                      <rect x="228" y="62" width="128" height="92" rx="28" />
+                      <path d="M172 95 Q200 78 228 95" />
+                      <line x1="22" y1="88" x2="44" y2="88" />
+                      <line x1="356" y1="88" x2="378" y2="88" />
+                      <line x1="20" y1="110" x2="380" y2="110" stroke="rgba(255,255,255,0.45)" strokeWidth="1.2" />
+                    </g>
+                  ) : (
+                    <g stroke="#38BDF8" strokeWidth="2.2" strokeDasharray="7 5">
+                      <rect x="52" y="68" width="102" height="84" rx="24" />
+                      <path d="M154 96 Q178 82 198 95" />
+                      <rect x="198" y="68" width="108" height="82" rx="24" />
+                      <path d="M306 90 L368 72 L378 88" />
+                      <path d="M154 90 L226 56" strokeOpacity="0.65" />
+                    </g>
+                  )}
+                </svg>
+              )}
+
+              {camError && (
+                <div className="absolute inset-0 bg-slate-950/90 text-white p-5 flex flex-col items-center justify-center text-center gap-2">
+                  <div className="text-sm font-extrabold">{camError}</div>
+                </div>
+              )}
+            </div>
+
+            {camWarning && (
+              <div className="rounded-xl bg-amber-50 border border-amber-300 text-amber-900 px-3 py-2 text-xs font-bold">
+                {camWarning}
+              </div>
+            )}
+
+            {camCapturedShots.length > 0 && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {camCapturedShots.map((shot) => (
+                  <div
+                    key={shot.id}
+                    className="relative w-20 h-16 rounded-xl border border-slate-300 bg-white overflow-hidden shrink-0"
+                  >
+                    <img src={shot.previewUrl} alt="لقطة" className="w-full h-full object-contain" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        URL.revokeObjectURL(shot.previewUrl);
+                        setCamCapturedShots((prev) => prev.filter((x) => x.id !== shot.id));
+                      }}
+                      className="absolute top-0.5 end-0.5 w-5 h-5 rounded-full bg-rose-600 text-white text-[0.62rem] font-extrabold flex items-center justify-center cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(camError)}
+                onClick={() => void handleCaptureStencilShot()}
+                className="btn btn-p px-4 py-2.5 text-xs font-extrabold disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+              >
+                <I n="camera" s={16} />
+                <span>التقاط صورة</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={closeCameraModal}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                {camCapturedShots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void submitCameraModalShots()}
+                    className="px-4 py-2 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    استخدام وتجهيز ({camCapturedShots.length}) ✓
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

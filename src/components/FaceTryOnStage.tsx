@@ -24,6 +24,12 @@ import { I } from './Icons';
 import { resolveStoreFrontUrl, resolveTryOnFrontUrl } from '../utils/bulkFrameProcessor';
 import { resolveProductOpticalDimensions } from '../utils/opticalDimensions';
 import { recordStoreFriendShare } from '../utils/storeAnalytics';
+import {
+  BRIDGE_OFFSET_DOWN_MM,
+  PANTOSCOPIC_TILT_DEG,
+  TEMPLE_TIP_BEND_DEG,
+  TRYON_FLAGS,
+} from '../config/tryonFlags';
 
 export type TryOnMode = 'camera' | 'photo';
 
@@ -105,6 +111,7 @@ function Glasses25DOverlay({
   svgRef,
   manualTransform,
   lighting,
+  isWeakDevice = false,
 }: {
   product: Product;
   frontImage?: ProductImage;
@@ -119,6 +126,7 @@ function Glasses25DOverlay({
   svgRef?: React.RefObject<SVGSVGElement | null>;
   manualTransform?: PhotoManualTransform;
   lighting?: FaceLightingEstimate;
+  isWeakDevice?: boolean;
 }) {
   const dx = manualTransform?.dx || 0;
   const dy = manualTransform?.dy || 0;
@@ -233,11 +241,22 @@ function Glasses25DOverlay({
 
     const dxArm = ear.x - hinge.x;
     const dyArm = ear.y - hinge.y;
+    const armHorizLen = Math.max(16, Math.hypot(dxArm, dyArm));
+    const useCurvedHook = TRYON_FLAGS.templeEarCurve && !isWeakDevice;
+    const bendRad = (TEMPLE_TIP_BEND_DEG * Math.PI) / 180;
+    const tipArcLen = armHorizLen * (0.25 / 0.75);
+    const dirSign = side === 'left' ? -1 : 1;
     const ctrlX = hinge.x + dxArm * 0.56;
     const ctrlY = hinge.y + dyArm * 0.34;
-    const tipX = ear.x + (side === 'left' ? -armThickness * 0.55 : armThickness * 0.55);
-    const tipY = ear.y + armThickness * 1.9;
-    const armPath = `M${hinge.x.toFixed(1)},${hinge.y.toFixed(1)} Q${ctrlX.toFixed(1)},${ctrlY.toFixed(1)} ${ear.x.toFixed(1)},${ear.y.toFixed(1)} Q${tipX.toFixed(1)},${(ear.y + armThickness * 0.85).toFixed(1)} ${tipX.toFixed(1)},${tipY.toFixed(1)}`;
+    const tipX = useCurvedHook
+      ? ear.x + dirSign * Math.cos(bendRad) * tipArcLen
+      : ear.x + (side === 'left' ? -armThickness * 0.55 : armThickness * 0.55);
+    const tipY = useCurvedHook
+      ? ear.y + Math.sin(bendRad) * tipArcLen
+      : ear.y + armThickness * 1.9;
+    const tipCtrlX = useCurvedHook ? ear.x + dirSign * (tipArcLen * 0.45) : tipX;
+    const tipCtrlY = useCurvedHook ? ear.y + tipArcLen * 0.12 : ear.y + armThickness * 0.85;
+    const armPath = `M${hinge.x.toFixed(1)},${hinge.y.toFixed(1)} Q${ctrlX.toFixed(1)},${ctrlY.toFixed(1)} ${ear.x.toFixed(1)},${ear.y.toFixed(1)} Q${tipCtrlX.toFixed(1)},${tipCtrlY.toFixed(1)} ${tipX.toFixed(1)},${tipY.toFixed(1)}`;
 
     return (
       <g
@@ -273,6 +292,11 @@ function Glasses25DOverlay({
   const shadowOffsetX = (lighting?.directionalBiasX || 0) * -4.5;
   const shadowAlpha = lighting?.shadowAlpha ?? 0.28;
   const ambientFilter = lighting?.ambientCssFilter ? ` ${lighting.ambientCssFilter}` : '';
+  const pantoCssDeg =
+    TRYON_FLAGS.nasalBridgePantoscopicLock && !isWeakDevice ? PANTOSCOPIC_TILT_DEG : 0;
+  const useEarFeather = TRYON_FLAGS.earFeatherOcclusion && !isWeakDevice;
+  const earFeatherGradId = `ear-feather-${slotId}`;
+  const maskBlurFilterId = `occ-feather-${slotId}`;
 
   if (frontImage && angleLayers.length > 0) {
     return (
@@ -283,9 +307,45 @@ function Glasses25DOverlay({
             viewBox={`0 0 ${stageW} ${stageH}`}
           >
             <defs>
+              {useEarFeather && (
+                <filter id={maskBlurFilterId} x="-15%" y="-15%" width="130%" height="130%">
+                  <feGaussianBlur stdDeviation="3.2" />
+                </filter>
+              )}
+              {useEarFeather && (
+                <radialGradient id={earFeatherGradId} cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="black" stopOpacity="0.92" />
+                  <stop offset="55%" stopColor="black" stopOpacity="0.55" />
+                  <stop offset="100%" stopColor="black" stopOpacity="0" />
+                </radialGradient>
+              )}
               <mask id={maskId}>
                 <rect x="0" y="0" width={stageW} height={stageH} fill="white" />
-                {placement.occluderPolygon && <polygon points={placement.occluderPolygon} fill="black" />}
+                {placement.occluderPolygon && (
+                  <polygon
+                    points={placement.occluderPolygon}
+                    fill="black"
+                    filter={useEarFeather ? `url(#${maskBlurFilterId})` : undefined}
+                  />
+                )}
+                {useEarFeather && placement.leftEar && showLeftArm && (
+                  <ellipse
+                    cx={placement.leftEar.x - Math.max(8, gw * 0.04)}
+                    cy={placement.leftEar.y + Math.max(8, gw * 0.04)}
+                    rx={Math.max(14, gw * 0.09)}
+                    ry={Math.max(20, gw * 0.13)}
+                    fill={`url(#${earFeatherGradId})`}
+                  />
+                )}
+                {useEarFeather && placement.rightEar && showRightArm && (
+                  <ellipse
+                    cx={placement.rightEar.x + Math.max(8, gw * 0.04)}
+                    cy={placement.rightEar.y + Math.max(8, gw * 0.04)}
+                    rx={Math.max(14, gw * 0.09)}
+                    ry={Math.max(20, gw * 0.13)}
+                    fill={`url(#${earFeatherGradId})`}
+                  />
+                )}
               </mask>
             </defs>
             {renderVisibleSideArm(hingeLeft, placement.leftEar, 'left', showLeftArm)}
@@ -319,7 +379,7 @@ function Glasses25DOverlay({
                 width: gw,
                 height: gh,
                 opacity: weight,
-                transform: `perspective(720px) rotateZ(${rollDeg.toFixed(2)}deg) rotateY(${residualYaw.toFixed(2)}deg) rotateX(${(-pitch * 0.65).toFixed(2)}deg)`,
+                transform: `perspective(720px) rotateZ(${rollDeg.toFixed(2)}deg) rotateY(${residualYaw.toFixed(2)}deg) rotateX(${(-pitch * 0.65 - pantoCssDeg).toFixed(2)}deg)`,
                 transformOrigin: 'center center',
                 filter: `drop-shadow(${shadowOffsetX.toFixed(1)}px 6px 8px rgba(0,0,0,0.36)) drop-shadow(0 2px 3px rgba(0,0,0,0.22))${ambientFilter}`,
               }}
@@ -387,9 +447,20 @@ function Glasses25DOverlay({
           viewBox={`0 0 ${stageW} ${stageH}`}
         >
           <defs>
+            {useEarFeather && (
+              <filter id={maskBlurFilterId} x="-15%" y="-15%" width="130%" height="130%">
+                <feGaussianBlur stdDeviation="3.2" />
+              </filter>
+            )}
             <mask id={maskId}>
               <rect x="0" y="0" width={stageW} height={stageH} fill="white" />
-              {placement.occluderPolygon && <polygon points={placement.occluderPolygon} fill="black" />}
+              {placement.occluderPolygon && (
+                <polygon
+                  points={placement.occluderPolygon}
+                  fill="black"
+                  filter={useEarFeather ? `url(#${maskBlurFilterId})` : undefined}
+                />
+              )}
             </mask>
           </defs>
           {renderVisibleSideArm(hingeLeft, placement.leftEar, 'left', showLeftArm)}
@@ -403,7 +474,7 @@ function Glasses25DOverlay({
           top: cy - svgH * (33 / 88),
           width: svgW,
           height: svgH,
-          transform: `perspective(720px) rotateZ(${rollDeg.toFixed(2)}deg) rotateY(${(yaw * 0.88).toFixed(2)}deg) rotateX(${(-pitch * 0.65).toFixed(2)}deg)`,
+          transform: `perspective(720px) rotateZ(${rollDeg.toFixed(2)}deg) rotateY(${(yaw * 0.88).toFixed(2)}deg) rotateX(${(-pitch * 0.65 - pantoCssDeg).toFixed(2)}deg)`,
           transformOrigin: 'center 37%',
           filter: 'drop-shadow(0 6px 8px rgba(0,0,0,0.36)) drop-shadow(0 2px 3px rgba(0,0,0,0.22))',
         }}
@@ -861,6 +932,9 @@ export function FaceTryOnStage({
   const activeFitScale = product.modelCalibration?.fitScale ?? 1.0;
   const activeEyeLineOffset = product.modelCalibration?.eyeLineOffset ?? 0.04;
 
+  const isWeakTryOnDevice =
+    deviceCaps.memoryTier === 'low' || !deviceCaps.isHardwareWebGL || !deviceCaps.is3DCapable;
+
   const photoBasePlacement = useMemo<Metric3DPlacement>(() => {
     const bw = activeStageW;
     const bh = activeStageH;
@@ -874,11 +948,35 @@ export function FaceTryOnStage({
       );
       const scaledW = p.glassesWidth * activeFitScale;
       const scaledH = scaledW * activeAspectRatio;
+
+      let alignedCx = p.cx;
+      let alignedCy = p.cy + scaledH * activeEyeLineOffset;
+      let alignedRollDeg = p.rollDeg;
+
+      if (TRYON_FLAGS.nasalBridgePantoscopicLock && !isWeakTryOnDevice) {
+        alignedCx = p.bridgePx.x;
+        alignedCy = p.bridgePx.y + BRIDGE_OFFSET_DOWN_MM * p.pxPerMm + scaledH * activeEyeLineOffset;
+      }
+
+      if (TRYON_FLAGS.rollOneEuroAlignment && !isWeakTryOnDevice && p.leftEar && p.rightEar) {
+        const earLen = Math.hypot(p.rightEar.x - p.leftEar.x, p.rightEar.y - p.leftEar.y);
+        if (earLen > p.eyeDistPx * 0.85) {
+          const earRollDeg =
+            Math.atan2(p.rightEar.y - p.leftEar.y, p.rightEar.x - p.leftEar.x) * (180 / Math.PI);
+          let delta = earRollDeg - p.rollDeg;
+          if (delta > 180) delta -= 360;
+          if (delta < -180) delta += 360;
+          alignedRollDeg = p.rollDeg + delta * 0.38;
+        }
+      }
+
       return {
         ...p,
+        cx: alignedCx,
+        cy: alignedCy,
+        rollDeg: alignedRollDeg,
         glassesWidth: scaledW,
         glassesHeight: scaledH,
-        cy: p.cy + scaledH * activeEyeLineOffset,
       };
     }
     const defaultW = Math.min(bw, bh) * 0.46 * (FRAME_SIZE_SCALE[frameSize] ?? 1.0) * activeFitScale;
@@ -909,6 +1007,7 @@ export function FaceTryOnStage({
     photoTracking,
     activeStageH,
     activeStageW,
+    isWeakTryOnDevice,
   ]);
 
   // Multi-touch pointer handlers for Photo mode
@@ -1383,9 +1482,11 @@ export function FaceTryOnStage({
                 }}
               />
             </label>
-            <p className="text-[0.7rem] text-slate-600 text-center leading-5 pt-0.5">
-              🔒 خصوصيتك محمية: الكاميرا تعمل لحظياً على جهازك فقط ولا يتم التقاط أو حفظ أي صور.
-            </p>
+            {TRYON_FLAGS.privacyNotice && (
+              <p className="text-[0.7rem] text-slate-600 text-center leading-5 pt-0.5">
+                🔒 تتم معالجة الكاميرا لحظياً على جهازك فقط، ولا يتم تصوير أو تخزين أي بيانات لوجهك على السيرفر
+              </p>
+            )}
           </div>
         )}
 
@@ -1606,6 +1707,7 @@ export function FaceTryOnStage({
                     svgRef={mainSvgRef}
                     manualTransform={manualTransform}
                     lighting={photoLighting}
+                    isWeakDevice={isWeakTryOnDevice}
                   />
                 )}
               </div>
@@ -1656,6 +1758,7 @@ export function FaceTryOnStage({
                     slotId="fullscreen-photo-b"
                     manualTransform={manualTransform}
                     lighting={photoLighting}
+                    isWeakDevice={isWeakTryOnDevice}
                   />
                 )}
               </div>
@@ -1704,6 +1807,7 @@ export function FaceTryOnStage({
                   svgRef={mainSvgRef}
                   manualTransform={manualTransform}
                   lighting={photoLighting}
+                  isWeakDevice={isWeakTryOnDevice}
                 />
               )}
             </>
@@ -1799,9 +1903,11 @@ export function FaceTryOnStage({
             </div>
           )}
 
-          <p className="text-[0.68rem] text-white/75 text-center leading-4 px-2">
-            🔒 خصوصيتك محمية: الكاميرا تعمل لحظياً على جهازك فقط ولا يتم التقاط أو حفظ أي صور.
-          </p>
+          {TRYON_FLAGS.privacyNotice && (
+            <p className="text-[0.68rem] text-white/85 text-center leading-4 px-2">
+              🔒 تتم معالجة الكاميرا لحظياً على جهازك فقط، ولا يتم تصوير أو تخزين أي بيانات لوجهك على السيرفر
+            </p>
+          )}
 
           {/* Simple Horizontal Strip to Switch Between Available Glasses */}
           <div className="w-full max-w-2xl flex items-center gap-2.5 overflow-x-auto noscroll px-1 pb-0.5">

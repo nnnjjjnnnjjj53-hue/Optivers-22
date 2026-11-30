@@ -2136,16 +2136,6 @@ export function MerchantPage() {
           >
             <I n="dl" s={14} /> تصدير كشف النواقص ({outOfStockProducts.length})
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setNewCollectionSignal((s) => s + 1);
-              toast('تم تفعيل وضع الكوليكشن الجديد — اختر فئة النظارات لرفع المجموعة ✨');
-            }}
-            className="btn btn-sm !bg-[#D97706] hover:!bg-[#B45309] !text-white font-extrabold whitespace-nowrap shrink-0 shadow-sm"
-          >
-            + إضافة نظارة / كوليكشن ✨
-          </button>
         </Head>
       )}
 

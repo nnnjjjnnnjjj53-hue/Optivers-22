@@ -27,10 +27,10 @@ import {
 import { CutoutWorkerOutput } from '../workers/cutoutWorker';
 import { deleteDraftFrame, loadDraftFrames, PersistedDraftFrame, saveDraftFrame } from '../utils/draftStorage';
 import { Eyewear3DViewer } from './Eyewear3DARStage';
-import { FrameFitPreview, PhotoUploadGuidelines } from './FrameFitPreviewCard';
+import { FrameFitPreview } from './FrameFitPreviewCard';
 import { I } from './Icons';
 import { CollectionPosterFrame, NewCollectionPromoModal } from './NewCollectionPromoModal';
-import { Modal } from './UiShared';
+import { Modal, Switch } from './UiShared';
 
 type CardProcessStatus = 'enhancing' | 'ready' | 'error';
 
@@ -302,7 +302,7 @@ function buildProductPayloadFromItem(
     shopId,
     code: it.code,
     modelCode: it.modelCode,
-    name: it.name,
+    name: (it.name || '').trim() || it.modelCode || 'شنبر بصري',
     description: `إطار ${it.material === 'metal' ? 'معدن' : 'بلاستيك TR'} · عرض ${it.frameWidthMm}mm · ${it.opticalDimensions}`,
     type: it.type,
     cat,
@@ -609,6 +609,7 @@ export function BulkFrameUploader({
 
   // Top bulk action controls
   const [bulkPrice, setBulkPrice] = useState<string>('950');
+  const [applyPriceToAllEnabled, setApplyPriceToAllEnabled] = useState<boolean>(false);
   const [bulkWidthMm, setBulkWidthMm] = useState<number>(136);
   const [bulkOpticalDim, setBulkOpticalDim] = useState<string>('52-18-140');
 
@@ -1022,15 +1023,21 @@ export function BulkFrameUploader({
           ]);
           if (signal?.aborted) return null;
           if (ocr) {
-            const totalMm = ocr.totalFrameWidthMm || workingCard.frameWidthMm;
+            const detectedLens = ocr.lensWidthMm || workingCard.lensWidthMm;
+            const detectedBridge = ocr.bridgeWidthMm || workingCard.bridgeWidthMm;
+            const totalMm =
+              ocr.totalFrameWidthMm ||
+              (detectedLens || detectedBridge
+                ? 2 * (detectedLens || 52) + (detectedBridge || 18) + 10
+                : workingCard.frameWidthMm);
             const detectedModelCode = ocr.modelCode || workingCard.modelCode;
             workingCard = {
               ...workingCard,
               name: applyModelCodeToName(workingCard.name, detectedModelCode, workingCard.sourceFile?.name),
               modelCode: detectedModelCode,
               isCrystalFrame: ocr.isCrystalFrame || workingCard.isCrystalFrame,
-              lensWidthMm: ocr.lensWidthMm || workingCard.lensWidthMm,
-              bridgeWidthMm: ocr.bridgeWidthMm || workingCard.bridgeWidthMm,
+              lensWidthMm: detectedLens,
+              bridgeWidthMm: detectedBridge,
               templeLengthMm: ocr.templeLengthMm || workingCard.templeLengthMm,
               totalFrameWidthMm: totalMm,
               frameWidthMm: totalMm,
@@ -1610,7 +1617,11 @@ export function BulkFrameUploader({
           const resolvedCat = resolveCatFromMode(resolvedMode, resolvedSub);
           const resolvedMaterial: FrameMaterial = resolvedMode === 'metal' ? 'metal' : 'tr_plastic';
           const fallbackWidth = resolvedMode === 'kids' ? 122 : c.frameWidthMm;
-          const widthMm = ocr?.totalFrameWidthMm || fallbackWidth;
+          const widthMm =
+            ocr?.totalFrameWidthMm ||
+            (ocr?.lensWidthMm || ocr?.bridgeWidthMm
+              ? 2 * (ocr?.lensWidthMm || 52) + (ocr?.bridgeWidthMm || 18) + 10
+              : fallbackWidth);
           const isPatterned = Boolean(ocr?.isPatterned || colorVar.isPatterned);
 
           classifiedCards[i] = {
@@ -2093,8 +2104,8 @@ export function BulkFrameUploader({
     }
   };
 
-  const applyPriceToAll = () => {
-    const val = Math.max(0, Number(bulkPrice) || 0);
+  const applyPriceToAll = (overrideVal?: number, silent = false) => {
+    const val = Math.max(0, overrideVal !== undefined ? overrideVal : Number(bulkPrice) || 0);
     const batchUpdates: { productId: string; patch: Partial<Omit<Product, 'id' | 'shopId'>> }[] = [];
     setItems((prev) =>
       prev.map((it) => {
@@ -2109,7 +2120,9 @@ export function BulkFrameUploader({
     if (batchUpdates.length) {
       void updateProductsBatch(batchUpdates);
     }
-    toast(`تم تطبيق السعر (${val} ج.م) على ${items.length} نظارة ✓`);
+    if (!silent) {
+      toast(`تم تطبيق السعر (${val} ج.م) على ${items.length} نظارة ✓`);
+    }
   };
 
   const applySizeToAll = () => {
@@ -2216,12 +2229,8 @@ export function BulkFrameUploader({
         />
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-extrabold text-[#0F172A] flex items-center gap-2">
-          <I n="upload" s={17} c="text-[#0284C7]" />
-          <span>الرفع الذكي والتصنيف التلقائي للنظارات</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      {(isAdmin === true || (items.length > 0 && !processing)) && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {isAdmin === true && (
             <button
               type="button"
@@ -2234,20 +2243,6 @@ export function BulkFrameUploader({
               <span>اختبار لوحة مزدوجة جاهزة (كروما + 3/4)</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => setIsNewCollectionMode((v) => !v)}
-            className={
-              'px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer flex items-center gap-1.5 ' +
-              (isNewCollectionMode
-                ? 'bg-[#D97706] text-white border-[#D97706] shadow-sm'
-                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300')
-            }
-          >
-            <span>إضافة كوليكشن جديد ✨</span>
-            {isNewCollectionMode && <span className="text-[0.65rem] bg-white/20 px-1.5 py-0.5 rounded">مفعّل</span>}
-          </button>
 
           {items.length > 0 && !processing && (
             <>
@@ -2270,24 +2265,39 @@ export function BulkFrameUploader({
             </>
           )}
         </div>
-      </div>
-
-      {isNewCollectionMode && (
-        <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 text-xs text-amber-950 font-bold flex flex-wrap items-center justify-between gap-2">
-          <span>
-            ✨ وضع الكوليكشن الجديد مفعّل: سيتم تمييز كل النظارات في الدفعة القادمة بوسم «كوليكشن جديد» لمدة 7 أيام وتجهيز بوستر ستوري 1080×1920 تلقائياً فور انتهاء الرفع!
-          </span>
-          <button
-            type="button"
-            onClick={() => setIsNewCollectionMode(false)}
-            className="text-amber-900 hover:underline font-extrabold cursor-pointer"
-          >
-            إلغاء الوضع
-          </button>
-        </div>
       )}
 
-      {/* Unified Smart Upload CTA */}
+      {/* Top Calm Distinctive Box: New Collection Mode */}
+      <button
+        type="button"
+        onClick={() => {
+          const next = !isNewCollectionMode;
+          setIsNewCollectionMode(next);
+          if (next) {
+            toast('تم تفعيل وضع الكوليكشن الجديد — اختر صور المجموعة من المربع بالأسفل ✨');
+          }
+        }}
+        className={
+          'w-full rounded-2xl border-2 p-4 text-center transition cursor-pointer flex items-center justify-center gap-2.5 ' +
+          (isNewCollectionMode
+            ? 'border-[#D97706] bg-amber-50/90 text-amber-950 shadow-sm'
+            : 'border-amber-300/80 bg-amber-50/40 hover:bg-amber-50/80 hover:border-amber-400 text-[#0F172A]')
+        }
+      >
+        <span className="w-9 h-9 rounded-xl bg-amber-100 text-[#D97706] flex items-center justify-center shrink-0">
+          <I n="spark" s={18} />
+        </span>
+        <span className="text-sm sm:text-base font-extrabold">
+          اضغط هنا لاختيار كوليكشن جديد
+        </span>
+        {isNewCollectionMode && (
+          <span className="text-[0.68rem] px-2 py-0.5 rounded-full bg-[#D97706] text-white font-extrabold">
+            مفعّل (اضغط للإلغاء)
+          </span>
+        )}
+      </button>
+
+      {/* Bottom Clean Box: Unified Smart Upload CTA */}
       <button
         type="button"
         onClick={openUnifiedPicker}
@@ -2298,22 +2308,7 @@ export function BulkFrameUploader({
           <I n="upload" s={24} />
         </div>
         <div className="text-base sm:text-lg font-extrabold text-[#0F172A]">
-          📸 اضغط هنا لاختيار صور النظارات (من 2 إلى 50 صورة)
-        </div>
-        <p className="text-xs text-slate-600 max-w-2xl leading-6">
-          يصنّف الذكاء الاصطناعي كل نظارة تلقائياً (طبية، شمسية، معادن، أطفال)، ويدمج صور{' '}
-          <strong className="text-[#0F172A]">الكليب أون (طبي + غيار شمس)</strong> تلقائياً في منتج واحد عند رفع صورتين متتاليتين لنفس الموديل.
-        </p>
-        <div className="flex flex-wrap items-center justify-center gap-2 text-[0.7rem] font-bold pt-0.5">
-          <span className="px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-[#0284C7]">
-            تصنيف ذكي تلقائي ✓
-          </span>
-          <span className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-700">
-            دمج غيار الشمس تلقائياً 🔄
-          </span>
-          <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700">
-            تعديل سريع للنوع من الكارت ✏️
-          </span>
+          اضغط هنا لاختيار صور النظارات (من 2 إلى 50 صورة)
         </div>
       </button>
 
@@ -2357,11 +2352,6 @@ export function BulkFrameUploader({
         </div>
       )}
 
-      {/* Photo Guidelines */}
-      <div className="rounded-xl bg-sky-50/70 border border-sky-200 text-slate-800 p-1">
-        <PhotoUploadGuidelines />
-      </div>
-
       {/* Queue Progress Bar + Cancel Control */}
       {(processing || progress.total > 0) && (
         <div ref={queueAnchorRef} className="rounded-xl bg-white border border-[#E2E8F0] p-3 space-y-2">
@@ -2398,64 +2388,38 @@ export function BulkFrameUploader({
       {/* Review Grid + Bulk Actions Bar */}
       {items.length > 0 && (
         <>
-          <div className="rounded-2xl bg-white border border-[#E2E8F0] p-3 flex flex-wrap items-end gap-3">
-            <div className="flex items-end gap-1.5">
+          <div className="rounded-2xl bg-white border border-[#E2E8F0] p-3 flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-end gap-3">
               <div>
-                <label className="text-[0.68rem] text-slate-600 font-bold block mb-1">السعر الافتراضي (ج.م)</label>
+                <label className="text-[0.68rem] text-slate-600 font-bold block mb-1">السعر (ج.م)</label>
                 <input
                   type="number"
                   min="0"
                   dir="ltr"
-                  className="rounded-lg border border-slate-300 bg-[#F8F9FA] text-slate-900 px-2.5 py-1.5 w-28 text-xs tabular-nums"
+                  className="rounded-lg border border-slate-300 bg-[#F8F9FA] text-slate-900 px-2.5 py-1.5 w-28 text-xs font-bold tabular-nums"
                   value={bulkPrice}
-                  onChange={(e) => setBulkPrice(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setBulkPrice(nextVal);
+                    if (applyPriceToAllEnabled) {
+                      applyPriceToAll(Math.max(0, Number(nextVal) || 0), true);
+                    }
+                  }}
                 />
               </div>
-              <button
-                type="button"
-                className="px-3 py-1.5 rounded-lg bg-[#0F172A] text-white text-xs font-bold cursor-pointer hover:bg-slate-800"
-                onClick={applyPriceToAll}
-              >
-                تطبيق السعر على الكل
-              </button>
-            </div>
 
-            <div className="flex flex-wrap items-end gap-1.5">
-              <div>
-                <label className="text-[0.68rem] text-slate-600 font-bold block mb-1">العرض (mm) والأبعاد</label>
-                <div className="flex items-center gap-1">
-                  {WIDTH_PRESETS.map((p) => (
-                    <button
-                      key={p.mm}
-                      type="button"
-                      className={
-                        'px-2 py-1 rounded-lg text-[0.68rem] font-bold border cursor-pointer ' +
-                        (bulkWidthMm === p.mm
-                          ? 'bg-[#0284C7] text-white border-[#0284C7]'
-                          : 'bg-[#F8F9FA] text-slate-700 border-slate-300')
-                      }
-                      onClick={() => setBulkWidthMm(p.mm)}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                  <input
-                    type="text"
-                    dir="ltr"
-                    className="rounded-lg border border-slate-300 bg-[#F8F9FA] text-slate-900 w-24 px-2 py-1.5 text-xs font-mono"
-                    value={bulkOpticalDim}
-                    onChange={(e) => setBulkOpticalDim(e.target.value)}
-                    placeholder="52-18-140"
-                  />
-                </div>
+              <div className="flex items-center gap-2 pb-1">
+                <Switch
+                  on={applyPriceToAllEnabled}
+                  onChange={(nextOn) => {
+                    setApplyPriceToAllEnabled(nextOn);
+                    if (nextOn) {
+                      applyPriceToAll();
+                    }
+                  }}
+                />
+                <span className="text-xs font-bold text-[#0F172A]">تطبيق السعر على الكل</span>
               </div>
-              <button
-                type="button"
-                className="px-3 py-1.5 rounded-lg bg-[#0F172A] text-white text-xs font-bold cursor-pointer hover:bg-slate-800"
-                onClick={applySizeToAll}
-              >
-                تطبيق المقاس على الكل
-              </button>
             </div>
 
             {readyUnapprovedCount > 0 && (
@@ -2605,9 +2569,28 @@ export function BulkFrameUploader({
                     </div>
                   )}
 
-                  {/* 2 Studio Outputs: Front Studio Catalog & 3/4 Side Catalog */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="relative h-32 rounded-xl border border-[#E2E8F0] bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1.5">
+                  {/* 3 Studio Outputs: Cutout Result, Front Studio Catalog & 3/4 Side Catalog */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="relative h-28 rounded-xl border border-[#E2E8F0] bg-white bg-[radial-gradient(#cbd5e1_0.8px,transparent_0.8px)] [background-size:10px_10px] flex items-center justify-center overflow-hidden p-1.5">
+                      <span className="absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded bg-[#0284C7]/90 text-white text-[0.54rem] font-bold">
+                        نتيجة القص
+                      </span>
+                      {isEnhancing ? (
+                        <div className="w-5 h-5 rounded-full border-2 border-[#0284C7] border-t-transparent animate-spin" />
+                      ) : isError ? (
+                        <span className="text-[0.6rem] text-rose-700 font-bold text-center">{it.errorMsg}</span>
+                      ) : (
+                        <img
+                          src={activeTryOnPreview || activeFrontPreview}
+                          alt={`نتيجة القص ${it.name}`}
+                          loading="lazy"
+                          decoding="async"
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      )}
+                    </div>
+
+                    <div className="relative h-28 rounded-xl border border-[#E2E8F0] bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1.5">
                       <span className="absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded bg-[#0F172A]/85 text-white text-[0.54rem] font-bold">
                         أمامي كتالوج
                       </span>
@@ -2626,7 +2609,7 @@ export function BulkFrameUploader({
                       )}
                     </div>
 
-                    <div className="relative h-32 rounded-xl border border-[#E2E8F0] bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1.5">
+                    <div className="relative h-28 rounded-xl border border-[#E2E8F0] bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1.5">
                       <span className="absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded bg-[#0F172A]/85 text-white text-[0.54rem] font-bold">
                         جانبي 3/4
                       </span>
@@ -2674,7 +2657,7 @@ export function BulkFrameUploader({
                       className="col-span-5 rounded-lg border border-slate-300 bg-[#F8F9FA] text-slate-900 px-2.5 py-1.5 text-xs font-bold"
                       value={it.name}
                       onChange={(e) => updateCard(it.localId, { name: e.target.value })}
-                      placeholder="اسم الشنبر"
+                      placeholder="اسم النظارة (يُستخرج تلقائياً أو اكتبه هنا)"
                     />
                     <input
                       type="number"
@@ -2737,7 +2720,7 @@ export function BulkFrameUploader({
                       <div className="text-[0.68rem] font-bold text-slate-600">الأبعاد البصرية (mm):</div>
                       <div className="grid grid-cols-3 gap-1.5 text-[0.68rem]">
                         <div>
-                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">عرض العدسة</label>
+                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">قطر العدسة</label>
                           <input
                             type="number"
                             min="35"
@@ -2760,7 +2743,7 @@ export function BulkFrameUploader({
                           />
                         </div>
                         <div>
-                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">الجسر</label>
+                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">الكوبري</label>
                           <input
                             type="number"
                             min="10"
@@ -2783,7 +2766,7 @@ export function BulkFrameUploader({
                           />
                         </div>
                         <div>
-                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">الذراع</label>
+                          <label className="text-[0.62rem] text-slate-500 block mb-0.5">طول الذراع</label>
                           <input
                             type="number"
                             min="110"
@@ -2795,8 +2778,11 @@ export function BulkFrameUploader({
                               const lens = it.lensWidthMm || 52;
                               const bridge = it.bridgeWidthMm || 18;
                               const temple = Number(e.target.value) || 140;
+                              const total = 2 * lens + bridge + 10;
                               updateCard(it.localId, {
                                 templeLengthMm: temple,
+                                totalFrameWidthMm: total,
+                                frameWidthMm: total,
                                 opticalDimensions: `${lens}-${bridge}-${temple}`,
                               });
                             }}

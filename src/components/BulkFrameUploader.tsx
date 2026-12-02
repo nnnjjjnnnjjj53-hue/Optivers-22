@@ -24,7 +24,8 @@ import {
   generateSplitSheetViaServer,
   saveToSharedEyewearCache,
 } from '../utils/splitSheetApi';
-import { AI_IMAGE_GENERATION_ENABLED, TRYON_FLAGS } from '../config/tryonFlags';
+import { AI_IMAGE_GENERATION_ENABLED, CHROMA_SHEET_UPLOAD_ENABLED, TRYON_FLAGS } from '../config/tryonFlags';
+import { splitAndCutChromaSheet } from '../utils/chromaCutout';
 import {
   analyzeMerchantImageQuality,
   detectHorizontalGlassesTilt,
@@ -133,6 +134,7 @@ interface BulkFrameItem {
   newCollectionUntil?: string;
   lensTint?: 'clear' | 'tinted';
   preOcrChecked?: boolean;
+  preCut?: boolean;
   qualityWarnings?: string[];
   tiltDetectedDeg?: number;
   tiltCorrectionDeg?: number;
@@ -576,6 +578,18 @@ interface ReadyPairDraft {
   sideFile: File | null;
   sidePreviewUrl: string;
   sideWarnings: string[];
+  preCut?: boolean;
+}
+
+async function canvasToPngFile(canvas: HTMLCanvasElement, fileName: string): Promise<File> {
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('تعذر تحويل الصورة المقصوصة إلى PNG'))),
+      'image/png',
+      1.0
+    );
+  });
+  return new File([blob], fileName, { type: 'image/png' });
 }
 
 interface UnpairedReadyFile {
@@ -775,6 +789,8 @@ export function BulkFrameUploader({
   unpairedSidePoolRef.current = unpairedSidePool;
   const readyFrontPickerRef = useRef<HTMLInputElement | null>(null);
   const readySidePickerRef = useRef<HTMLInputElement | null>(null);
+  const chromaSheetPickerRef = useRef<HTMLInputElement | null>(null);
+  const [chromaBusy, setChromaBusy] = useState(false);
 
   useEffect(() => {
     if (externalNewCollectionSignal > 0) {
@@ -992,8 +1008,9 @@ export function BulkFrameUploader({
         fitScale: card.fitScale ?? 1.0,
         eyeLineOffset: card.eyeLineOffset ?? 0.04,
         angleType: 'front',
-        maxSidePx: 1200,
+        maxSidePx: card.preCut ? 1600 : 1200,
         skipNeuralModel: true,
+        inputAlreadyCut: Boolean(card.preCut),
         onStage,
       });
       if (signal?.aborted) {
@@ -1008,8 +1025,9 @@ export function BulkFrameUploader({
             category: cat,
             material: card.material,
             angleType: 'angled45',
-            maxSidePx: 1200,
+            maxSidePx: card.preCut ? 1600 : 1200,
             skipNeuralModel: true,
+            inputAlreadyCut: Boolean(card.preCut),
           });
           sideCatalogBlob = sideRes.storeImage.blob;
           sideCatalogExt = sideRes.storeImage.ext || 'webp';
@@ -1338,7 +1356,7 @@ export function BulkFrameUploader({
         if (!precomputedSplit.localFallbackOnly) {
           splitRes = precomputedSplit;
         }
-      } else if (!AI_IMAGE_GENERATION_ENABLED || (!isUnlimitedCredits && remainingCredits <= 0)) {
+      } else if (workingCard.preCut || !AI_IMAGE_GENERATION_ENABLED || (!isUnlimitedCredits && remainingCredits <= 0)) {
         usedLocalFallback = true;
       } else {
         try {
@@ -2147,8 +2165,10 @@ export function BulkFrameUploader({
     const accepted = await validateReadyFilesQuality(fileList, opts?.preWarningsByIndex);
     if (!accepted.length) return;
 
+    const preservedPreCut = readyPairsRef.current.filter((p) => p.preCut);
     const existingEntries: Array<{ file: File; warnings: string[]; forcedRole?: 'front' | 'side' }> = [];
     readyPairsRef.current.forEach((p) => {
+      if (p.preCut) return;
       if (p.frontFile) existingEntries.push({ file: p.frontFile, warnings: p.frontWarnings, forcedRole: 'front' });
       if (p.sideFile) existingEntries.push({ file: p.sideFile, warnings: p.sideWarnings, forcedRole: 'side' });
       if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
@@ -2166,14 +2186,15 @@ export function BulkFrameUploader({
     }));
 
     const { pairs, unpairedSides } = buildAutoPairsFromReadyFiles([...existingEntries, ...newEntries]);
-    setReadyPairs(pairs);
+    const combinedPairs = [...preservedPreCut, ...pairs];
+    setReadyPairs(combinedPairs);
     setUnpairedSidePool(unpairedSides);
 
-    const incompleteCount = pairs.filter((p) => !p.frontFile || !p.sideFile).length;
+    const incompleteCount = combinedPairs.filter((p) => !p.frontFile || !p.sideFile).length;
     if (incompleteCount > 0 || unpairedSides.length > 0) {
       toast('تم ترتيب الصور بالأسماء — راجع الاقتران وأكمل الصور الناقصة قبل البدء');
     } else {
-      toast(`تم اقتران ${pairs.length} نظارة (وش + جنب) بالأسماء بنجاح ✓`);
+      toast(`تم اقتران ${combinedPairs.length} نظارة (وش + جنب) بالأسماء بنجاح ✓`);
     }
   };
 
@@ -2281,6 +2302,7 @@ export function BulkFrameUploader({
             frontFile: entry.file,
             frontPreviewUrl: URL.createObjectURL(entry.file),
             frontWarnings: entry.warnings,
+            preCut: false,
           };
         }
         if (p.sidePreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.sidePreviewUrl);
@@ -2289,6 +2311,7 @@ export function BulkFrameUploader({
           sideFile: entry.file,
           sidePreviewUrl: URL.createObjectURL(entry.file),
           sideWarnings: entry.warnings,
+          preCut: false,
         };
       })
     );
@@ -2341,8 +2364,10 @@ export function BulkFrameUploader({
   };
 
   const handleReorderReadyPairsByFilename = () => {
+    const preservedPreCut = readyPairsRef.current.filter((p) => p.preCut);
     const entries: Array<{ file: File; warnings: string[]; forcedRole?: 'front' | 'side' }> = [];
     readyPairsRef.current.forEach((p) => {
+      if (p.preCut) return;
       if (p.frontFile) entries.push({ file: p.frontFile, warnings: p.frontWarnings });
       if (p.sideFile) entries.push({ file: p.sideFile, warnings: p.sideWarnings });
       if (p.frontPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(p.frontPreviewUrl);
@@ -2353,7 +2378,7 @@ export function BulkFrameUploader({
       if (u.previewUrl.startsWith('blob:')) URL.revokeObjectURL(u.previewUrl);
     });
     const { pairs, unpairedSides } = buildAutoPairsFromReadyFiles(entries);
-    setReadyPairs(pairs);
+    setReadyPairs([...preservedPreCut, ...pairs]);
     setUnpairedSidePool(unpairedSides);
     toast('تم إعادة ترتيب واقتران الصور بالاسم ✓');
   };
@@ -2397,6 +2422,74 @@ export function BulkFrameUploader({
         sideWarnings: [],
       },
     ]);
+  };
+
+  const handleChromaSheetFilesSelected = async (fileList: FileList | File[]) => {
+    const rawFiles = Array.from(fileList).filter(
+      (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|avif)$/i.test(f.name)
+    );
+    if (!rawFiles.length) {
+      toast('اختر ملفات صور صالحة (PNG / JPG / WebP)');
+      return;
+    }
+
+    setValidationAlert(null);
+    setQualityNotice(null);
+    setChromaBusy(true);
+
+    const addedPairs: ReadyPairDraft[] = [];
+    const startIdx = readyPairsRef.current.length;
+    let firstErrorMsg: string | null = null;
+
+    try {
+      for (let i = 0; i < rawFiles.length; i++) {
+        const file = rawFiles[i];
+        try {
+          const { frontCanvas, sideCanvas } = await splitAndCutChromaSheet(file);
+          const stem = file.name.replace(/\.[^/.]+$/, '').trim() || `chroma-${i + 1}`;
+          let frontFile: File;
+          let sideFile: File;
+          try {
+            frontFile = await canvasToPngFile(frontCanvas, `${stem}-front.png`);
+            sideFile = await canvasToPngFile(sideCanvas, `${stem}-side.png`);
+          } finally {
+            frontCanvas.width = 0;
+            frontCanvas.height = 0;
+            sideCanvas.width = 0;
+            sideCanvas.height = 0;
+          }
+          addedPairs.push({
+            pairId: `chroma-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            name: cleanNameFromFile(file.name, startIdx + addedPairs.length),
+            frontFile,
+            frontPreviewUrl: URL.createObjectURL(frontFile),
+            frontWarnings: [],
+            sideFile,
+            sidePreviewUrl: URL.createObjectURL(sideFile),
+            sideWarnings: [],
+            preCut: true,
+          });
+        } catch (err) {
+          if (!firstErrorMsg) {
+            firstErrorMsg =
+              err instanceof Error
+                ? err.message
+                : 'تعذر قص صورة الكروما — تأكد من أن الخلفية خضراء أو زرقاء أو ماجنتا';
+          }
+        }
+      }
+
+      if (addedPairs.length > 0) {
+        setReadyPairs((prev) => [...prev, ...addedPairs]);
+        toast(`تم قص وتجهيز ${addedPairs.length} نظارة (وش + جنب) من الكروما بنجاح ✓`);
+      }
+      if (firstErrorMsg) {
+        setValidationAlert(firstErrorMsg);
+        toast(firstErrorMsg);
+      }
+    } finally {
+      setChromaBusy(false);
+    }
   };
 
   const handleSubmitReadyPairs = async () => {
@@ -2486,6 +2579,7 @@ export function BulkFrameUploader({
         isNewCollection: batchIsNewCollection,
         newCollectionUntil: batchNewCollectionUntil,
         lensTint: 'clear',
+        preCut: Boolean(pair.preCut),
         qualityWarnings: mergedWarnings.length ? mergedWarnings : undefined,
       };
     });
@@ -3285,6 +3379,21 @@ export function BulkFrameUploader({
               e.target.value = '';
             }}
           />
+          {CHROMA_SHEET_UPLOAD_ENABLED && (
+            <input
+              ref={chromaSheetPickerRef}
+              type="file"
+              multiple
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void handleChromaSheetFilesSelected(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+          )}
         </>
       )}
 
@@ -3407,7 +3516,7 @@ export function BulkFrameUploader({
             </div>
           </button>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className={CHROMA_SHEET_UPLOAD_ENABLED ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2' : 'grid grid-cols-1 sm:grid-cols-3 gap-2'}>
             <button
               type="button"
               disabled={processing}
@@ -3426,6 +3535,17 @@ export function BulkFrameUploader({
               <I n="upload" s={14} c="text-[#0284C7]" />
               <span>رفع صور الجنب فقط (3/4)</span>
             </button>
+            {CHROMA_SHEET_UPLOAD_ENABLED && (
+              <button
+                type="button"
+                disabled={processing || chromaBusy}
+                onClick={() => chromaSheetPickerRef.current?.click()}
+                className="px-3 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 hover:border-emerald-500 text-xs font-extrabold text-emerald-900 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <I n="spark" s={14} c="text-emerald-700" />
+                <span>{chromaBusy ? 'جاري قص الكروما...' : 'رفع صورة Gemini كروما (لقطتين)'}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={processing}
@@ -3528,6 +3648,11 @@ export function BulkFrameUploader({
                           <span className="px-2 py-0.5 rounded-lg bg-[#0F172A] text-white text-[0.65rem] font-extrabold shrink-0">
                             #{idx + 1}
                           </span>
+                          {pair.preCut && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300 text-[0.6rem] font-extrabold shrink-0">
+                              كروما مقصوصة ✓
+                            </span>
+                          )}
                           <input
                             className="inp !py-1 !px-2 text-xs font-bold flex-1 min-w-0"
                             value={pair.name}
@@ -3571,19 +3696,46 @@ export function BulkFrameUploader({
                             <span>صورة الوش (أمامي)</span>
                             {!pair.frontFile && <span className="text-rose-600">ناقصة!</span>}
                           </div>
-                          <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
-                            {pair.frontPreviewUrl ? (
-                              <img
-                                src={pair.frontPreviewUrl}
-                                alt="صورة الوش"
-                                className="max-w-full max-h-full object-contain"
-                              />
+                          {pair.frontPreviewUrl ? (
+                            pair.preCut ? (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div className="relative h-20 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden p-1">
+                                  <img
+                                    src={pair.frontPreviewUrl}
+                                    alt="صورة الوش على خلفية داكنة"
+                                    className="max-w-full max-h-full object-contain"
+                                  />
+                                  <span className="absolute bottom-0.5 right-0.5 text-[0.55rem] font-bold text-slate-200 bg-slate-950/75 px-1 rounded">
+                                    داكنة
+                                  </span>
+                                </div>
+                                <div className="relative h-20 rounded-lg bg-[#F8F9FA] border border-slate-200 flex items-center justify-center overflow-hidden p-1">
+                                  <img
+                                    src={pair.frontPreviewUrl}
+                                    alt="صورة الوش على خلفية فاتحة"
+                                    className="max-w-full max-h-full object-contain"
+                                  />
+                                  <span className="absolute bottom-0.5 right-0.5 text-[0.55rem] font-bold text-slate-700 bg-white/90 px-1 rounded">
+                                    فاتحة
+                                  </span>
+                                </div>
+                              </div>
                             ) : (
+                              <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
+                                <img
+                                  src={pair.frontPreviewUrl}
+                                  alt="صورة الوش"
+                                  className="max-w-full max-h-full object-contain"
+                                />
+                              </div>
+                            )
+                          ) : (
+                            <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
                               <span className="text-[0.65rem] font-bold text-rose-600 text-center">
                                 ارفع صورة الوش
                               </span>
-                            )}
-                          </div>
+                            </div>
+                          )}
                           {pair.frontFile && (
                             <div className="text-[0.6rem] text-slate-500 truncate font-mono" dir="ltr">
                               {pair.frontFile.name}
@@ -3615,19 +3767,46 @@ export function BulkFrameUploader({
                             <span>صورة الجنب (3/4)</span>
                             {!pair.sideFile && <span className="text-rose-600">ناقصة!</span>}
                           </div>
-                          <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
-                            {pair.sidePreviewUrl ? (
-                              <img
-                                src={pair.sidePreviewUrl}
-                                alt="صورة الجنب"
-                                className="max-w-full max-h-full object-contain"
-                              />
+                          {pair.sidePreviewUrl ? (
+                            pair.preCut ? (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div className="relative h-20 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden p-1">
+                                  <img
+                                    src={pair.sidePreviewUrl}
+                                    alt="صورة الجنب على خلفية داكنة"
+                                    className="max-w-full max-h-full object-contain"
+                                  />
+                                  <span className="absolute bottom-0.5 right-0.5 text-[0.55rem] font-bold text-slate-200 bg-slate-950/75 px-1 rounded">
+                                    داكنة
+                                  </span>
+                                </div>
+                                <div className="relative h-20 rounded-lg bg-[#F8F9FA] border border-slate-200 flex items-center justify-center overflow-hidden p-1">
+                                  <img
+                                    src={pair.sidePreviewUrl}
+                                    alt="صورة الجنب على خلفية فاتحة"
+                                    className="max-w-full max-h-full object-contain"
+                                  />
+                                  <span className="absolute bottom-0.5 right-0.5 text-[0.55rem] font-bold text-slate-700 bg-white/90 px-1 rounded">
+                                    فاتحة
+                                  </span>
+                                </div>
+                              </div>
                             ) : (
+                              <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
+                                <img
+                                  src={pair.sidePreviewUrl}
+                                  alt="صورة الجنب"
+                                  className="max-w-full max-h-full object-contain"
+                                />
+                              </div>
+                            )
+                          ) : (
+                            <div className="h-20 rounded-lg bg-[#F8F9FA] flex items-center justify-center overflow-hidden p-1">
                               <span className="text-[0.65rem] font-bold text-rose-600 text-center">
                                 ارفع صورة الجنب
                               </span>
-                            )}
-                          </div>
+                            </div>
+                          )}
                           {pair.sideFile && (
                             <div className="text-[0.6rem] text-slate-500 truncate font-mono" dir="ltr">
                               {pair.sideFile.name}

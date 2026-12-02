@@ -1,5 +1,13 @@
 import { EyewearFrameMode, EyewearSubMode, FrameCat, FrameMaterial, FrameType, LensRegionBox, ModelCalibration } from '../types';
-import { processGlassesImage, PipelineQuality } from '../utils/glassesImagePipeline';
+import {
+  PipelineQuality,
+  boostCrystalFrameVisibility,
+  buildEdgeSeededExteriorMask,
+  computeMultiChannelEdgeMap,
+  hollowInnerLensApertures,
+  processGlassesImage,
+  sampleOuterCornerMedianColor,
+} from '../utils/glassesImagePipeline';
 
 export type ChromaKeyKind = 'blue' | 'green' | 'magenta';
 
@@ -218,8 +226,9 @@ export function applyChromaKeyAndDespill(
 }
 
 /**
- * Pure: Extracts transparent/crystal acetate frames placed on pure #FFFFFF white background
- * (zero green chroma spill) using luminance & subtle edge opacity estimation.
+ * Pure: Extracts transparent/crystal acetate frames placed on light/white studio backgrounds
+ * using strictly border-only Edge-Seeded Flood Fill (zero global white/gray keying)
+ * followed by crystal frame alpha & contrast reinforcement.
  */
 export function extractWhiteBgCrystalCutout(
   raw: Uint8ClampedArray,
@@ -228,38 +237,32 @@ export function extractWhiteBgCrystalCutout(
 ): Uint8ClampedArray {
   const total = w * h;
   const out = new Uint8ClampedArray(raw);
-  for (let p = 0; p < total; p++) {
-    const i = p * 4;
-    const origA = raw[i + 3];
-    if (origA < 16) {
-      out[i] = 0;
-      out[i + 1] = 0;
-      out[i + 2] = 0;
-      out[i + 3] = 0;
-      continue;
-    }
-    const r = raw[i];
-    const g = raw[i + 1];
-    const b = raw[i + 2];
-    const distFromWhite = rgbDistance(r, g, b, 255, 255, 255);
-    const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
-    const chromaDiff = maxC - minC;
+  const outerBg = sampleOuterCornerMedianColor(raw, w, h);
+  const { exterior, edgeMag } = buildEdgeSeededExteriorMask(raw, w, h, outerBg);
 
-    if (distFromWhite <= 16 && chromaDiff <= 10) {
-      out[i] = 0;
-      out[i + 1] = 0;
-      out[i + 2] = 0;
-      out[i + 3] = 0;
-    } else if (distFromWhite < 52 && chromaDiff < 18) {
-      // Translucent crystal acetate rim: smooth semi-opaque bevel
-      const t = (distFromWhite - 16) / 36;
-      const alpha = Math.min(origA, Math.round(70 + t * 175));
-      out[i + 3] = alpha;
-    } else {
-      out[i + 3] = origA;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const i = p * 4;
+      if (exterior[p] || raw[i + 3] < 16) {
+        out[i] = 0;
+        out[i + 1] = 0;
+        out[i + 2] = 0;
+        out[i + 3] = 0;
+        continue;
+      }
+      const touchesExt =
+        (x > 0 && exterior[p - 1] === 1) ||
+        (x < w - 1 && exterior[p + 1] === 1) ||
+        (y > 0 && exterior[p - w] === 1) ||
+        (y < h - 1 && exterior[p + w] === 1);
+      if (touchesExt && edgeMag[p] < 24) {
+        out[i + 3] = Math.min(raw[i + 3], Math.max(110, Math.round(125 + edgeMag[p] * 4)));
+      }
     }
   }
+
+  boostCrystalFrameVisibility(out, raw, w, h, exterior, outerBg, edgeMag);
   return out;
 }
 
@@ -320,12 +323,11 @@ export async function generateTintedCatalogAsset(
 }
 
 /**
- * Pure: BFS Flood-Fill from the 4 image edges (`alpha < 50`):
+ * Pure: BFS Flood-Fill from the 4 image edges (`alpha < 50`) + Complete Inner Lens Hollowing:
  *  - Border-connected background pockets -> transparent `alpha = 0`.
- *  - Interior enclosed pockets (`area >= total * 0.03`):
- *      - Optical modes -> crisp subtle glass reflection `rgba(255, 255, 255, 0.08)` (`alpha = 20`) + lens mask.
- *      - Sunglasses / sun-clip-on modes (`skipSunglasses: true`) -> untouched original tinted lenses!
- *  - Small enclosed cutouts (`area < total * 0.03`, e.g., nose-pad / bridge gaps) -> `alpha = 0`.
+ *  - Interior enclosed lens apertures (even when split by horizontal folded temple arms or `X-EYE` stickers)
+ *    -> strictly cleared to `Alpha = 0` (`RGBA(0,0,0,0)`) in `pixels`, while populating `maskPixels` (`255`)
+ *    for the separate 3D PBR glass layer!
  */
 export function applyBfsLensFloodFill(
   pixels: Uint8ClampedArray,
@@ -335,8 +337,7 @@ export function applyBfsLensFloodFill(
 ): BfsLensResult {
   const total = w * h;
   const out = new Uint8ClampedArray(pixels);
-  const maskPixels = new Uint8ClampedArray(total * 4);
-  const region = new Uint8Array(total); // 1 = exterior bg
+  const exterior = new Uint8Array(total);
   const queue = new Int32Array(total);
   let qHead = 0;
   let qTail = 0;
@@ -345,8 +346,8 @@ export function applyBfsLensFloodFill(
 
   const seedBorder = (x: number, y: number) => {
     const p = y * w + x;
-    if (region[p] === 0 && isBgPixel(p)) {
-      region[p] = 1;
+    if (exterior[p] === 0 && isBgPixel(p)) {
+      exterior[p] = 1;
       queue[qTail++] = p;
     }
   };
@@ -371,15 +372,15 @@ export function applyBfsLensFloodFill(
       const ny = y + dy4[k];
       if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
       const np = ny * w + nx;
-      if (region[np] === 0 && isBgPixel(np)) {
-        region[np] = 1;
+      if (exterior[np] === 0 && isBgPixel(np)) {
+        exterior[np] = 1;
         queue[qTail++] = np;
       }
     }
   }
 
   for (let p = 0; p < total; p++) {
-    if (region[p] === 1 && out[p * 4 + 3] < 50) {
+    if (exterior[p] === 1 && out[p * 4 + 3] < 50) {
       const i = p * 4;
       out[i] = 0;
       out[i + 1] = 0;
@@ -388,107 +389,21 @@ export function applyBfsLensFloodFill(
     }
   }
 
-  const lensAreaThreshold = Math.max(16, total * 0.03);
-  const visited = new Uint8Array(total);
-  const lensBoxes: LensRegionBox[] = [];
+  const outerBg = sampleOuterCornerMedianColor(pixels, w, h);
+  const edgeMap = computeMultiChannelEdgeMap(pixels, w, h);
+  const hollowed = hollowInnerLensApertures(out, pixels, w, h, exterior, outerBg, {
+    category: options.skipSunglasses ? 'sun' : undefined,
+    edgeMap,
+  });
 
-  for (let start = 0; start < total; start++) {
-    if (region[start] !== 0 || !isBgPixel(start) || visited[start]) continue;
-    let cHead = 0;
-    let cTail = 0;
-    visited[start] = 1;
-    queue[cTail++] = start;
-
-    let minX = w;
-    let maxX = -1;
-    let minY = h;
-    let maxY = -1;
-    const comp: number[] = [];
-
-    while (cHead < cTail) {
-      const p = queue[cHead++];
-      comp.push(p);
-      const x = p % w;
-      const y = (p - x) / w;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-
-      for (let k = 0; k < 4; k++) {
-        const nx = x + dx4[k];
-        const ny = y + dy4[k];
-        if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-        const np = ny * w + nx;
-        if (region[np] === 0 && isBgPixel(np) && !visited[np]) {
-          visited[np] = 1;
-          queue[cTail++] = np;
-        }
-      }
-    }
-
-    if (comp.length >= lensAreaThreshold) {
-      if (!options.skipSunglasses) {
-        for (const p of comp) {
-          const i = p * 4;
-          // Optical glass sheen rgba(255, 255, 255, 0.08) -> alpha = 20
-          out[i] = 255;
-          out[i + 1] = 255;
-          out[i + 2] = 255;
-          out[i + 3] = 20;
-
-          maskPixels[i] = 255;
-          maskPixels[i + 1] = 255;
-          maskPixels[i + 2] = 255;
-          maskPixels[i + 3] = 255;
-        }
-      }
-      lensBoxes.push({
-        cx: Number((((minX + maxX) * 0.5) / Math.max(1, w)).toFixed(4)),
-        cy: Number((((minY + maxY) * 0.5) / Math.max(1, h)).toFixed(4)),
-        w: Number(((maxX - minX + 1) / Math.max(1, w)).toFixed(4)),
-        h: Number(((maxY - minY + 1) / Math.max(1, h)).toFixed(4)),
-      });
-    } else {
-      // Small bridge / nose-pad cutouts -> fully transparent alpha = 0
-      for (const p of comp) {
-        const i = p * 4;
-        out[i] = 0;
-        out[i + 1] = 0;
-        out[i + 2] = 0;
-        out[i + 3] = 0;
-      }
-    }
-  }
-
-  lensBoxes.sort((a, b) => a.cx - b.cx);
-  const leftLensBox = lensBoxes[0] || { cx: 0.275, cy: 0.5, w: 0.34, h: 0.7 };
-  const rightLensBox =
-    lensBoxes.length > 1 ? lensBoxes[lensBoxes.length - 1] : { cx: 0.725, cy: 0.5, w: 0.34, h: 0.7 };
-
-  let sampledLensColor = '#dbeafe';
-  if (options.skipSunglasses) {
-    const lx = Math.round(w * 0.3);
-    const rx = Math.round(w * 0.7);
-    const py = Math.round(h * 0.5);
-    const li = (py * w + lx) * 4;
-    const ri = (py * w + rx) * 4;
-    if (out[li + 3] >= 80 && out[ri + 3] >= 80) {
-      const mr = Math.round((out[li] + out[ri]) * 0.5);
-      const mg = Math.round((out[li + 1] + out[ri + 1]) * 0.5);
-      const mb = Math.round((out[li + 2] + out[ri + 2]) * 0.5);
-      sampledLensColor = `#${[mr, mg, mb].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-    } else {
-      sampledLensColor = '#334155';
-    }
-  }
+  boostCrystalFrameVisibility(out, pixels, w, h, exterior, outerBg, edgeMap);
 
   return {
     pixels: out,
-    maskPixels,
-    leftLensBox,
-    rightLensBox,
-    sampledLensColor,
+    maskPixels: hollowed.lensMaskPixels,
+    leftLensBox: hollowed.leftLensBox,
+    rightLensBox: hollowed.rightLensBox,
+    sampledLensColor: hollowed.sampledLensColor,
   };
 }
 
@@ -1257,12 +1172,19 @@ export async function processCutoutFrame(
         const trCtx = getCtx2d(trimmedRight);
         const trImg = trCtx.getImageData(0, 0, trimmedRight.width, trimmedRight.height);
         const trPx = trImg.data;
+        const trBg = sampleOuterCornerMedianColor(trPx, trimmedRight.width, trimmedRight.height);
+        const { exterior: trExt } = buildEdgeSeededExteriorMask(
+          trPx,
+          trimmedRight.width,
+          trimmedRight.height,
+          trBg
+        );
         for (let p = 0; p < trimmedRight.width * trimmedRight.height; p++) {
-          const i = p * 4;
-          const r = trPx[i];
-          const g = trPx[i + 1];
-          const b = trPx[i + 2];
-          if (r >= 242 && g >= 242 && b >= 242 && Math.max(r, g, b) - Math.min(r, g, b) <= 12) {
+          if (trExt[p]) {
+            const i = p * 4;
+            trPx[i] = 0;
+            trPx[i + 1] = 0;
+            trPx[i + 2] = 0;
             trPx[i + 3] = 0;
           }
         }

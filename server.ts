@@ -4,8 +4,17 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
+import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import { createEyewearServerApp } from './api/index';
+
+function readCliArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefixed = process.argv.find((arg) => arg.startsWith(`${flag}=`));
+  return prefixed ? prefixed.slice(flag.length + 1) : undefined;
+}
 
 async function startServer() {
   const app = createEyewearServerApp();
@@ -13,12 +22,14 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const disableHmr = process.env.DISABLE_HMR === 'true';
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  let vite: ViteDevServer | undefined;
 
   if (!isProd) {
-    const vite = await createViteServer({
+    vite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: disableHmr ? false : { server: httpServer },
+        ws: disableHmr ? false : { server: httpServer },
       },
       plugins: disableHmr
         ? [
@@ -52,10 +63,34 @@ async function startServer() {
     });
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`[OptiVerse] Full-stack server running on http://0.0.0.0:${port}`);
+  const cliPort = Number(readCliArg('--port'));
+  const port = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT) || 3000;
+  const host = readCliArg('--host') || '0.0.0.0';
+
+  const shutdown = async () => {
+    try {
+      await vite?.close();
+    } catch {}
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+
+  process.once('SIGTERM', () => void shutdown());
+  process.once('SIGINT', () => void shutdown());
+
+  httpServer.on('error', (err) => {
+    console.error('[OptiVerse] HTTP server error:', err);
+    process.exit(1);
+  });
+
+  httpServer.listen(port, host, () => {
+    console.log(`[OptiVerse] Full-stack server running on http://${host}:${port}`);
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('[OptiVerse] Failed to start server:', err);
+  process.exit(1);
+});

@@ -47,6 +47,7 @@ export interface ProcessGlassesImageOptions {
   angleType?: 'front' | 'angled45';
   maxSidePx?: number;
   skipNeuralModel?: boolean;
+  inputAlreadyCut?: boolean;
   onStage?: (stageLabelAr: string) => void;
 }
 
@@ -546,7 +547,141 @@ export function sampleOuterCornerMedianColor(raw: Uint8ClampedArray, w: number, 
 }
 
 /**
+ * Computes multi-channel Sobel-like gradient edge magnitude for crisp boundary stopping
+ * on both high-contrast rims and subtle clear crystal acetate bevels.
+ */
+export function computeMultiChannelEdgeMap(raw: Uint8ClampedArray, w: number, h: number): Float32Array {
+  const edgeMag = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const l = (p - 1) * 4;
+      const rt = (p + 1) * 4;
+      const u = (p - w) * 4;
+      const dn = (p + w) * 4;
+      const ul = (p - w - 1) * 4;
+      const ur = (p - w + 1) * 4;
+      const dl = (p + w - 1) * 4;
+      const dr = (p + w + 1) * 4;
+
+      const gxR = -raw[ul] + raw[ur] - 2 * raw[l] + 2 * raw[rt] - raw[dl] + raw[dr];
+      const gxG = -raw[ul + 1] + raw[ur + 1] - 2 * raw[l + 1] + 2 * raw[rt + 1] - raw[dl + 1] + raw[dr + 1];
+      const gxB = -raw[ul + 2] + raw[ur + 2] - 2 * raw[l + 2] + 2 * raw[rt + 2] - raw[dl + 2] + raw[dr + 2];
+
+      const gyR = -raw[ul] - 2 * raw[u] - raw[ur] + raw[dl] + 2 * raw[dn] + raw[dr];
+      const gyG = -raw[ul + 1] - 2 * raw[u + 1] - raw[ur + 1] + raw[dl + 1] + 2 * raw[dn + 1] + raw[dr + 1];
+      const gyB = -raw[ul + 2] - 2 * raw[u + 2] - raw[ur + 2] + raw[dl + 2] + 2 * raw[dn + 2] + raw[dr + 2];
+
+      const maxChanGrad = Math.max(
+        Math.hypot(gxR, gyR) * 0.25,
+        Math.hypot(gxG, gyG) * 0.25,
+        Math.hypot(gxB, gyB) * 0.25
+      );
+      edgeMag[p] = maxChanGrad;
+    }
+  }
+  return edgeMag;
+}
+
+/**
+ * Edge-Seeded Flood Fill starting STRICTLY from the 4 outer image borders and stopping
+ * at outer frame edges (never performing global color/luma keying across interior pixels).
+ */
+export function buildEdgeSeededExteriorMask(
+  raw: Uint8ClampedArray,
+  w: number,
+  h: number,
+  outerBg: RGBColor = sampleOuterCornerMedianColor(raw, w, h),
+  edgeMap?: Float32Array
+): { exterior: Uint8Array; edgeMag: Float32Array; bgDist: Float32Array } {
+  const total = w * h;
+  const edgeMag = edgeMap || computeMultiChannelEdgeMap(raw, w, h);
+  const bgDist = new Float32Array(total);
+  for (let p = 0; p < total; p++) {
+    const i = p * 4;
+    bgDist[p] = rgbDist(raw[i], raw[i + 1], raw[i + 2], outerBg.r, outerBg.g, outerBg.b);
+  }
+
+  const exterior = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const canSeedBorder = (p: number) => {
+    if (exterior[p]) return false;
+    const a = raw[p * 4 + 3];
+    if (a < 24) return true;
+    return bgDist[p] <= 38 && edgeMag[p] <= 24;
+  };
+
+  for (let x = 0; x < w; x++) {
+    if (canSeedBorder(x)) {
+      exterior[x] = 1;
+      queue[tail++] = x;
+    }
+    const bot = (h - 1) * w + x;
+    if (canSeedBorder(bot)) {
+      exterior[bot] = 1;
+      queue[tail++] = bot;
+    }
+  }
+  for (let y = 1; y < h - 1; y++) {
+    const left = y * w;
+    if (canSeedBorder(left)) {
+      exterior[left] = 1;
+      queue[tail++] = left;
+    }
+    const right = y * w + w - 1;
+    if (canSeedBorder(right)) {
+      exterior[right] = 1;
+      queue[tail++] = right;
+    }
+  }
+
+  while (head < tail) {
+    const p = queue[head++];
+    const x = p % w;
+    const y = (p - x) / w;
+    const pi = p * 4;
+    const pr = raw[pi];
+    const pg = raw[pi + 1];
+    const pb = raw[pi + 2];
+    const pa = raw[pi + 3];
+
+    const tryExpand = (np: number) => {
+      if (exterior[np]) return;
+      const ni = np * 4;
+      const na = raw[ni + 3];
+      if (na < 24) {
+        exterior[np] = 1;
+        queue[tail++] = np;
+        return;
+      }
+      if (pa < 24 && bgDist[np] <= 36 && edgeMag[np] <= 20) {
+        exterior[np] = 1;
+        queue[tail++] = np;
+        return;
+      }
+      const stepDiff = rgbDist(raw[ni], raw[ni + 1], raw[ni + 2], pr, pg, pb);
+      // Stop right when touching frame edge or jumping across subtle crystal rim contrast
+      if (bgDist[np] <= 34 && edgeMag[np] <= 21 && stepDiff <= 15) {
+        exterior[np] = 1;
+        queue[tail++] = np;
+      }
+    };
+
+    if (x > 0) tryExpand(p - 1);
+    if (x < w - 1) tryExpand(p + 1);
+    if (y > 0) tryExpand(p - w);
+    if (y < h - 1) tryExpand(p + w);
+  }
+
+  return { exterior, edgeMag, bgDist };
+}
+
+/**
  * Deterministic fallback mask when neural ONNX model cannot load offline or inside headless unit tests.
+ * Uses border-only Edge-Seeded Flood Fill — never deletes interior light/crystal pixels globally.
  */
 export function buildFallbackForegroundMask(
   raw: Uint8ClampedArray,
@@ -556,254 +691,104 @@ export function buildFallbackForegroundMask(
 ): Uint8Array {
   const total = w * h;
   const mask = new Uint8Array(total);
-  const edgeMag = new Float32Array(total);
-  const bgDist = new Float32Array(total);
+  const { exterior, edgeMag, bgDist } = buildEdgeSeededExteriorMask(raw, w, h, outerBg);
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const p = y * w + x;
-      const i = p * 4;
-      bgDist[p] = rgbDist(raw[i], raw[i + 1], raw[i + 2], outerBg.r, outerBg.g, outerBg.b);
-      if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
-        const l = (p - 1) * 4;
-        const rt = (p + 1) * 4;
-        const u = (p - w) * 4;
-        const dn = (p + w) * 4;
-        const gx = rgbDist(raw[rt], raw[rt + 1], raw[rt + 2], raw[l], raw[l + 1], raw[l + 2]);
-        const gy = rgbDist(raw[dn], raw[dn + 1], raw[dn + 2], raw[u], raw[u + 1], raw[u + 2]);
-        edgeMag[p] = Math.hypot(gx, gy);
+      if (exterior[p]) {
+        mask[p] = 0;
+        continue;
       }
-    }
-  }
+      const origA = raw[p * 4 + 3];
+      const touchesExt =
+        (x > 0 && exterior[p - 1] === 1) ||
+        (x < w - 1 && exterior[p + 1] === 1) ||
+        (y > 0 && exterior[p - w] === 1) ||
+        (y < h - 1 && exterior[p + w] === 1);
 
-  const visited = new Uint8Array(total);
-  const queue = new Int32Array(total);
-  let head = 0;
-  let tail = 0;
-  const pushBg = (p: number) => {
-    if (visited[p]) return;
-    if (bgDist[p] <= 12 || (bgDist[p] <= 34 && edgeMag[p] <= 26) || raw[p * 4 + 3] < 24) {
-      visited[p] = 1;
-      queue[tail++] = p;
-    }
-  };
-
-  for (let x = 0; x < w; x++) {
-    pushBg(x);
-    pushBg((h - 1) * w + x);
-  }
-  for (let y = 1; y < h - 1; y++) {
-    pushBg(y * w);
-    pushBg(y * w + w - 1);
-  }
-
-  while (head < tail) {
-    const p = queue[head++];
-    const x = p % w;
-    const y = (p - x) / w;
-    if (x > 0) pushBg(p - 1);
-    if (x < w - 1) pushBg(p + 1);
-    if (y > 0) pushBg(p - w);
-    if (y < h - 1) pushBg(p + w);
-  }
-
-  for (let p = 0; p < total; p++) {
-    if (visited[p] || bgDist[p] <= 14) {
-      mask[p] = 0;
-    } else {
-      const a = Math.min(255, Math.max(0, Math.round(((bgDist[p] - 14) / 36) * 255)));
-      mask[p] = Math.min(raw[p * 4 + 3], a);
+      if (touchesExt && bgDist[p] <= 24 && edgeMag[p] < 24) {
+        mask[p] = Math.min(origA, Math.max(96, Math.round(115 + edgeMag[p] * 4)));
+      } else {
+        mask[p] = origA;
+      }
     }
   }
   return mask;
 }
 
 /**
- * Pure Step 3 — Mask Refinement, 1px Halo Erosion, Edge Color Decontamination, and Semi-Transparent Lenses:
- *  - Erodes 1px from thick foreground boundaries to eliminate fringe halos while guarding 1-2px thin bridges.
- *  - Feathers boundary transitions slightly (~0.8px) for crisp anti-aliasing.
- *  - Decontaminates edge RGB colors away from the sampled background tint.
- *  - Detects left/right enclosed lens cavities and keeps lens areas semi-transparent (never filled solid!).
+ * Boosts alpha & subtle edge definition on transparent/crystal/light-gray acetate frame pixels
+ * inside the isolated silhouette so crystal rims never disappear over skin.
  */
-export function refineGlassesMaskAndDecontaminate(
+export function boostCrystalFrameVisibility(
+  pixels: Uint8ClampedArray,
   rawRgba: Uint8ClampedArray,
-  initialMask: Uint8Array,
   w: number,
   h: number,
-  options: { category?: FrameCat; outerBg?: RGBColor } = {}
+  exteriorMask: Uint8Array,
+  outerBg: RGBColor,
+  edgeMap?: Float32Array
+): void {
+  const total = w * h;
+  const edgeMag = edgeMap || computeMultiChannelEdgeMap(rawRgba, w, h);
+
+  for (let p = 0; p < total; p++) {
+    if (exteriorMask[p]) continue;
+    const i = p * 4;
+    const a = pixels[i + 3];
+    if (a <= 16) continue;
+
+    const r = pixels[i];
+    const g = pixels[i + 1];
+    const b = pixels[i + 2];
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const bgDiff = rgbDist(rawRgba[i], rawRgba[i + 1], rawRgba[i + 2], outerBg.r, outerBg.g, outerBg.b);
+
+    // Clear / crystal / pale gray frame pixels get alpha & subtle contrast reinforcement
+    if ((lum >= 165 && chroma <= 38) || (bgDiff <= 60 && chroma <= 42)) {
+      const edgeBoost = Math.min(95, edgeMag[p] * 2.4);
+      const contrastBoost = Math.min(70, bgDiff * 1.5);
+      const boostedA = Math.min(252, Math.max(a, Math.round(168 + edgeBoost * 0.55 + contrastBoost * 0.45)));
+      pixels[i + 3] = boostedA;
+
+      // Subtle bevel edge contrast sharpening so crystal rim edges stand out cleanly over skin
+      if (lum > 205 && edgeMag[p] >= 12) {
+        const deepen = Math.min(22, Math.round(6 + edgeMag[p] * 0.35));
+        pixels[i] = Math.max(0, r - deepen);
+        pixels[i + 1] = Math.max(0, g - deepen);
+        pixels[i + 2] = Math.max(0, b - deepen + 3);
+      }
+    }
+  }
+}
+
+/**
+ * Pure Inner Lens Contour Hollowing:
+ *  - Detects both enclosed left & right lens apertures inside the frame silhouette.
+ *  - Closes horizontal splits caused by folded temple arms behind clear lenses AND enclosed stickers/logos (`X-EYE`).
+ *  - Clears EVERY pixel inside both lens openings to strict `Alpha = 0` (`RGBA(0,0,0,0)`), leaving frame-only `frontTexture`.
+ *  - Outputs full `lensMaskPixels` + accurate `leftLensBox` & `rightLensBox` for the separate 3D PBR glass layer.
+ */
+export function hollowInnerLensApertures(
+  workPixels: Uint8ClampedArray,
+  rawRgba: Uint8ClampedArray,
+  w: number,
+  h: number,
+  exterior: Uint8Array,
+  outerBg: RGBColor,
+  options: { category?: FrameCat; edgeMap?: Float32Array } = {}
 ): {
-  refinedPixels: Uint8ClampedArray;
   lensMaskPixels: Uint8ClampedArray;
-  outerBg: RGBColor;
   detectedCat: FrameCat;
   sampledLensColor: string;
   leftLensBox: LensRegionBox;
   rightLensBox: LensRegionBox;
 } {
   const total = w * h;
-  const outerBg = options.outerBg || sampleOuterCornerMedianColor(rawRgba, w, h);
-  const refinedPixels = new Uint8ClampedArray(rawRgba);
   const lensMaskPixels = new Uint8ClampedArray(total * 4);
-
-  // 1) Clean binary threshold & 1px morphological erosion to kill background halo
-  const eroded = new Uint8Array(total);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      const a = initialMask[p];
-      if (a < 28) {
-        eroded[p] = 0;
-        continue;
-      }
-
-      // Check 4-connected neighbors
-      const nL = x > 0 ? initialMask[p - 1] : 0;
-      const nR = x < w - 1 ? initialMask[p + 1] : 0;
-      const nU = y > 0 ? initialMask[p - w] : 0;
-      const nD = y < h - 1 ? initialMask[p + w] : 0;
-      const minNb = Math.min(nL, nR, nU, nD);
-
-      // Guard 1-2px thin wires (pixels whose opposite neighbors are BOTH background, yet contrast strongly against outerBg)
-      const isHorizontalWire = nU < 40 && nD < 40 && a >= 140;
-      const isVerticalWire = nL < 40 && nR < 40 && a >= 140;
-      const bgContrast = rgbDist(
-        rawRgba[p * 4],
-        rawRgba[p * 4 + 1],
-        rawRgba[p * 4 + 2],
-        outerBg.r,
-        outerBg.g,
-        outerBg.b
-      );
-
-      if ((isHorizontalWire || isVerticalWire) && bgContrast >= 42) {
-        eroded[p] = a;
-      } else {
-        // Explicit 1px erosion on outer rim silhouette to kill background halos
-        eroded[p] = minNb < 96 ? Math.min(a, minNb) : a;
-      }
-    }
-  }
-
-  // 2) Slight edge feathering (0.5 * center + 0.5 * neighbor avg ONLY along 1px boundary)
-  const feathered = new Uint8Array(eroded);
-  for (let y = 1; y < h - 1; y++) {
-    for (let x = 1; x < w - 1; x++) {
-      const p = y * w + x;
-      const c = eroded[p];
-      if (c === 0 || c === 255) {
-        const avgNb = (eroded[p - 1] + eroded[p + 1] + eroded[p - w] + eroded[p + w]) * 0.25;
-        if (Math.abs(c - avgNb) > 24) {
-          feathered[p] = Math.round(c * 0.68 + avgNb * 0.32);
-        }
-      }
-    }
-  }
-
-  // 3) Edge color decontamination against sampled outer background + crisp interior pixel color
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      const i = p * 4;
-      const a = feathered[p];
-      if (a <= 14) {
-        refinedPixels[i] = 0;
-        refinedPixels[i + 1] = 0;
-        refinedPixels[i + 2] = 0;
-        refinedPixels[i + 3] = 0;
-        continue;
-      }
-
-      refinedPixels[i + 3] = a;
-      const nearBoundary =
-        x === 0 ||
-        x === w - 1 ||
-        y === 0 ||
-        y === h - 1 ||
-        feathered[p - 1] < 210 ||
-        feathered[p + 1] < 210 ||
-        feathered[p - w] < 210 ||
-        feathered[p + w] < 210;
-
-      if (nearBoundary) {
-        const r = rawRgba[i];
-        const g = rawRgba[i + 1];
-        const b = rawRgba[i + 2];
-        const bgDiff = rgbDist(r, g, b, outerBg.r, outerBg.g, outerBg.b);
-
-        // Search 3px radius for crisp opaque interior pixel
-        let sr = 0;
-        let sg = 0;
-        let sb = 0;
-        let sc = 0;
-        for (let dy = -3; dy <= 3; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= h) continue;
-          for (let dx = -3; dx <= 3; dx++) {
-            const nx = x + dx;
-            if (nx < 0 || nx >= w) continue;
-            const np = ny * w + nx;
-            if (feathered[np] >= 220) {
-              const ni = np * 4;
-              const nDiff = rgbDist(rawRgba[ni], rawRgba[ni + 1], rawRgba[ni + 2], outerBg.r, outerBg.g, outerBg.b);
-              if (nDiff > 28) {
-                sr += rawRgba[ni];
-                sg += rawRgba[ni + 1];
-                sb += rawRgba[ni + 2];
-                sc++;
-              }
-            }
-          }
-        }
-
-        if (sc > 0) {
-          const ir = sr / sc;
-          const ig = sg / sc;
-          const ib = sb / sc;
-          const intDiff = rgbDist(ir, ig, ib, outerBg.r, outerBg.g, outerBg.b);
-          if (bgDiff < intDiff * 0.65) {
-            const pull = a < 210 ? 0.78 : 0.48;
-            refinedPixels[i] = Math.max(0, Math.min(255, Math.round(r * (1 - pull) + ir * pull)));
-            refinedPixels[i + 1] = Math.max(0, Math.min(255, Math.round(g * (1 - pull) + ig * pull)));
-            refinedPixels[i + 2] = Math.max(0, Math.min(255, Math.round(b * (1 - pull) + ib * pull)));
-          }
-        } else if (a < 230 && a > 40) {
-          const an = Math.max(0.35, a / 255);
-          refinedPixels[i] = Math.max(0, Math.min(255, Math.round(outerBg.r + (r - outerBg.r) / an)));
-          refinedPixels[i + 1] = Math.max(0, Math.min(255, Math.round(outerBg.g + (g - outerBg.g) / an)));
-          refinedPixels[i + 2] = Math.max(0, Math.min(255, Math.round(outerBg.b + (b - outerBg.b) / an)));
-        }
-      }
-    }
-  }
-
-  // 4) Detect exterior vs enclosed lens cavities & ensure lenses are ALWAYS semi-transparent (never filled solid!)
-  const exterior = new Uint8Array(total);
-  const queue = new Int32Array(total);
-  let qh = 0;
-  let qt = 0;
-  const pushExt = (p: number) => {
-    if (!exterior[p] && feathered[p] < 48) {
-      exterior[p] = 1;
-      queue[qt++] = p;
-    }
-  };
-  for (let x = 0; x < w; x++) {
-    pushExt(x);
-    pushExt((h - 1) * w + x);
-  }
-  for (let y = 1; y < h - 1; y++) {
-    pushExt(y * w);
-    pushExt(y * w + w - 1);
-  }
-  while (qh < qt) {
-    const p = queue[qh++];
-    const x = p % w;
-    const y = (p - x) / w;
-    if (x > 0) pushExt(p - 1);
-    if (x < w - 1) pushExt(p + 1);
-    if (y > 0) pushExt(p - w);
-    if (y < h - 1) pushExt(p + w);
-  }
+  const edgeMag = options.edgeMap || computeMultiChannelEdgeMap(rawRgba, w, h);
 
   // Frame bounding box
   let fMinX = w;
@@ -812,7 +797,8 @@ export function refineGlassesMaskAndDecontaminate(
   let fMaxY = -1;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      if (!exterior[y * w + x] && feathered[y * w + x] >= 48) {
+      const p = y * w + x;
+      if (!exterior[p] && workPixels[p * 4 + 3] >= 40) {
         if (x < fMinX) fMinX = x;
         if (x > fMaxX) fMaxX = x;
         if (y < fMinY) fMinY = y;
@@ -820,44 +806,97 @@ export function refineGlassesMaskAndDecontaminate(
       }
     }
   }
+
+  const defaultLeft: LensRegionBox = { cx: 0.275, cy: 0.5, w: 0.34, h: 0.7 };
+  const defaultRight: LensRegionBox = { cx: 0.725, cy: 0.5, w: 0.34, h: 0.7 };
+  if (fMaxX <= fMinX || fMaxY <= fMinY) {
+    return {
+      lensMaskPixels,
+      detectedCat: options.category || 'med',
+      sampledLensColor: options.category === 'sun' ? '#334155' : '#dbeafe',
+      leftLensBox: defaultLeft,
+      rightLensBox: defaultRight,
+    };
+  }
+
   const fW = Math.max(1, fMaxX - fMinX + 1);
   const fH = Math.max(1, fMaxY - fMinY + 1);
 
-  // Sample average top rim color to distinguish closed rim from interior lens pixels
+  // Distance inward from outer silhouette boundary (`exterior`) so thin rims & crystal outer edges are preserved
+  const distToExt = new Uint16Array(total);
+  distToExt.fill(65535);
+  const bfsQueue = new Int32Array(total);
+  let bHead = 0;
+  let bTail = 0;
+  for (let p = 0; p < total; p++) {
+    if (exterior[p]) {
+      distToExt[p] = 0;
+      bfsQueue[bTail++] = p;
+    }
+  }
+  const maxDistCheck = Math.max(6, Math.round(Math.min(fW, fH) * 0.25));
+  while (bHead < bTail) {
+    const p = bfsQueue[bHead++];
+    const nd = distToExt[p] + 1;
+    if (nd > maxDistCheck) continue;
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0 && distToExt[p - 1] > nd) {
+      distToExt[p - 1] = nd;
+      bfsQueue[bTail++] = p - 1;
+    }
+    if (x < w - 1 && distToExt[p + 1] > nd) {
+      distToExt[p + 1] = nd;
+      bfsQueue[bTail++] = p + 1;
+    }
+    if (y > 0 && distToExt[p - w] > nd) {
+      distToExt[p - w] = nd;
+      bfsQueue[bTail++] = p - w;
+    }
+    if (y < h - 1 && distToExt[p + w] > nd) {
+      distToExt[p + w] = nd;
+      bfsQueue[bTail++] = p + w;
+    }
+  }
+
+  // Sample top rim color from upper outer rim band
   let rimR = 0;
   let rimG = 0;
   let rimB = 0;
   let rimCount = 0;
-  if (fMaxX > fMinX) {
-    for (let x = fMinX; x <= fMaxX; x += 2) {
-      for (let y = fMinY; y <= Math.min(fMaxY, fMinY + Math.round(fH * 0.25)); y++) {
-        const p = y * w + x;
-        if (feathered[p] >= 200) {
-          const i = p * 4;
-          const d = rgbDist(rawRgba[i], rawRgba[i + 1], rawRgba[i + 2], outerBg.r, outerBg.g, outerBg.b);
-          if (d > 22) {
-            rimR += rawRgba[i];
-            rimG += rawRgba[i + 1];
-            rimB += rawRgba[i + 2];
-            rimCount++;
-            break;
-          }
-        }
+  const topRimLimitY = Math.min(fMaxY, fMinY + Math.round(fH * 0.24));
+  for (let x = fMinX; x <= fMaxX; x += 2) {
+    for (let y = fMinY; y <= topRimLimitY; y++) {
+      const p = y * w + x;
+      if (!exterior[p] && workPixels[p * 4 + 3] >= 120) {
+        const i = p * 4;
+        rimR += rawRgba[i];
+        rimG += rawRgba[i + 1];
+        rimB += rawRgba[i + 2];
+        rimCount++;
+        break;
       }
     }
   }
   const avgRim = rimCount > 0 ? { r: rimR / rimCount, g: rimG / rimCount, b: rimB / rimCount } : null;
+  const minRimGuardPx = Math.max(2, Math.round(Math.min(fW, fH) * 0.032));
 
-  // Identify enclosed cavity pixels inside frame silhouette (either transparent pockets or interior background/glass)
+  // Identify enclosed interior cavity pixels & smooth optical/sunglass interior seeds
   const isLensCandidate = new Uint8Array(total);
   for (let y = fMinY; y <= fMaxY; y++) {
     for (let x = fMinX; x <= fMaxX; x++) {
       const p = y * w + x;
       if (exterior[p]) continue;
-      if (feathered[p] < 60) {
+      if (workPixels[p * 4 + 3] < 60) {
         isLensCandidate[p] = 1;
         continue;
       }
+
+      const relX = (x - fMinX) / fW;
+      const relY = (y - fMinY) / fH;
+      const inEyeZone = relY > 0.1 && relY < 0.9 && ((relX > 0.04 && relX < 0.475) || (relX > 0.525 && relX < 0.96));
+      if (!inEyeZone) continue;
+
       const i = p * 4;
       const r = rawRgba[i];
       const g = rawRgba[i + 1];
@@ -867,32 +906,48 @@ export function refineGlassesMaskAndDecontaminate(
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       const dRim = avgRim ? rgbDist(r, g, b, avgRim.r, avgRim.g, avgRim.b) : 999;
 
-      if ((dBg <= 42 && dRim > 20) || (options.category !== 'sun' && lum > 175 && chroma < 30 && dRim > 22)) {
-        isLensCandidate[p] = 1;
-      } else if (options.category === 'sun' && avgRim && dRim > 28 && dBg > 24) {
-        // Interior tinted sunglass region
-        const relX = (x - fMinX) / fW;
-        const relY = (y - fMinY) / fH;
-        if (relY > 0.14 && relY < 0.88 && ((relX > 0.08 && relX < 0.45) || (relX > 0.55 && relX < 0.92))) {
+      // Clear background/glare visible inside an enclosed aperture (preserving rim edges via edgeMag & distToExt)
+      if (distToExt[p] >= minRimGuardPx && edgeMag[p] <= 30) {
+        if (dBg <= 46 && (dRim > 16 || distToExt[p] >= Math.max(4, Math.round(fH * 0.08)))) {
+          isLensCandidate[p] = 1;
+        } else if (options.category !== 'sun' && lum >= 166 && chroma <= 34 && dRim > 18) {
+          isLensCandidate[p] = 1;
+        } else if (
+          options.category === 'sun' &&
+          relY > 0.14 &&
+          relY < 0.87 &&
+          ((relX > 0.08 && relX < 0.44) || (relX > 0.56 && relX < 0.92)) &&
+          (dRim > 22 || distToExt[p] >= Math.max(5, Math.round(fH * 0.1)))
+        ) {
           isLensCandidate[p] = 1;
         }
       }
     }
   }
 
-  // Group connected cavities into Left Lens, Right Lens, or small bridge/nose-pad gaps
+  // Group connected candidates
   const visited = new Uint8Array(total);
-  const pockets: { pixels: number[]; cx: number; cy: number; minX: number; maxX: number; minY: number; maxY: number }[] = [];
-  const minLensPx = Math.max(18, Math.round(fW * fH * 0.025));
+  const compQueue = new Int32Array(total);
+  interface CavityComp {
+    pixels: number[];
+    cx: number;
+    cy: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  }
+  const allPockets: CavityComp[] = [];
+  const minSubPocketPx = Math.max(10, Math.round(fW * fH * 0.007));
 
   for (let y = fMinY; y <= fMaxY; y++) {
     for (let x = fMinX; x <= fMaxX; x++) {
       const start = y * w + x;
       if (exterior[start] || !isLensCandidate[start] || visited[start]) continue;
-      qh = 0;
-      qt = 0;
+      let qh = 0;
+      let qt = 0;
       visited[start] = 1;
-      queue[qt++] = start;
+      compQueue[qt++] = start;
       let sx = 0;
       let sy = 0;
       let pMinX = w;
@@ -901,7 +956,7 @@ export function refineGlassesMaskAndDecontaminate(
       let pMaxY = -1;
 
       while (qh < qt) {
-        const cur = queue[qh++];
+        const cur = compQueue[qh++];
         const cx = cur % w;
         const cy = (cur - cx) / w;
         sx += cx;
@@ -910,51 +965,46 @@ export function refineGlassesMaskAndDecontaminate(
         if (cx > pMaxX) pMaxX = cx;
         if (cy < pMinY) pMinY = cy;
         if (cy > pMaxY) pMaxY = cy;
-        const nbs = [
-          cx > fMinX ? cur - 1 : -1,
-          cx < fMaxX ? cur + 1 : -1,
-          cy > fMinY ? cur - w : -1,
-          cy < fMaxY ? cur + w : -1,
-        ];
-        for (const np of nbs) {
-          if (np >= 0 && !exterior[np] && !visited[np] && isLensCandidate[np]) {
-            visited[np] = 1;
-            queue[qt++] = np;
-          }
+
+        if (cx > fMinX && !exterior[cur - 1] && !visited[cur - 1] && isLensCandidate[cur - 1]) {
+          visited[cur - 1] = 1;
+          compQueue[qt++] = cur - 1;
+        }
+        if (cx < fMaxX && !exterior[cur + 1] && !visited[cur + 1] && isLensCandidate[cur + 1]) {
+          visited[cur + 1] = 1;
+          compQueue[qt++] = cur + 1;
+        }
+        if (cy > fMinY && !exterior[cur - w] && !visited[cur - w] && isLensCandidate[cur - w]) {
+          visited[cur - w] = 1;
+          compQueue[qt++] = cur - w;
+        }
+        if (cy < fMaxY && !exterior[cur + w] && !visited[cur + w] && isLensCandidate[cur + w]) {
+          visited[cur + w] = 1;
+          compQueue[qt++] = cur + w;
         }
       }
 
-      const list = Array.from(queue.subarray(0, qt));
+      const list = Array.from(compQueue.subarray(0, qt));
       const relCx = (sx / qt - fMinX) / fW;
       const relCy = (sy / qt - fMinY) / fH;
 
-      if (qt < minLensPx) {
-        // Small nose-pad / bridge gap -> clear to fully transparent
-        if (relCx >= 0.42 && relCx <= 0.58) {
-          for (const p of list) {
-            const i = p * 4;
-            refinedPixels[i] = 0;
-            refinedPixels[i + 1] = 0;
-            refinedPixels[i + 2] = 0;
-            refinedPixels[i + 3] = 0;
-          }
-        }
-        continue;
-      }
-
-      if (relCx >= 0.43 && relCx <= 0.57 && qt < fW * fH * 0.08) {
-        // Bridge cutout opening -> fully transparent
+      // Clear central bridge/nose-pad gaps cleanly to Alpha = 0 (not added to lens mask)
+      if (relCx >= 0.435 && relCx <= 0.565 && qt < fW * fH * 0.085) {
         for (const p of list) {
           const i = p * 4;
-          refinedPixels[i] = 0;
-          refinedPixels[i + 1] = 0;
-          refinedPixels[i + 2] = 0;
-          refinedPixels[i + 3] = 0;
+          workPixels[i] = 0;
+          workPixels[i + 1] = 0;
+          workPixels[i + 2] = 0;
+          workPixels[i + 3] = 0;
         }
         continue;
       }
 
-      pockets.push({
+      if (qt < minSubPocketPx) {
+        continue;
+      }
+
+      allPockets.push({
         pixels: list,
         cx: relCx,
         cy: relCy,
@@ -966,20 +1016,194 @@ export function refineGlassesMaskAndDecontaminate(
     }
   }
 
-  const leftPocket =
-    pockets.filter((c) => c.cx < 0.48).sort((a, b) => b.pixels.length - a.pixels.length)[0] || null;
-  const rightPocket =
-    pockets.filter((c) => c.cx > 0.52).sort((a, b) => b.pixels.length - a.pixels.length)[0] || null;
+  const buildClosedSideMask = (side: 'left' | 'right'): { mask: Uint8Array; box: LensRegionBox | null } => {
+    const candidates = allPockets
+      .filter((c) => (side === 'left' ? c.cx < 0.485 : c.cx > 0.515))
+      .sort((a, b) => b.pixels.length - a.pixels.length);
+    if (!candidates.length) return { mask: new Uint8Array(0), box: null };
 
-  // Determine optical vs sunglasses from lens interior pixels
+    const primary = candidates[0];
+    const horMargin = Math.round(fW * 0.06);
+    const merged = candidates.filter(
+      (c) =>
+        c === primary ||
+        (c.maxX >= primary.minX - horMargin &&
+          c.minX <= primary.maxX + horMargin &&
+          c.pixels.length >= primary.pixels.length * 0.08)
+    );
+
+    const sideMask = new Uint8Array(total);
+    let sMinX = w;
+    let sMaxX = -1;
+    let sMinY = h;
+    let sMaxY = -1;
+    const minGuardX = fMinX + Math.max(1, Math.round(fW * 0.02));
+    const maxGuardX = fMaxX - Math.max(1, Math.round(fW * 0.02));
+    const bridgeLimitX = side === 'left' ? fMinX + Math.floor(fW * 0.49) : fMinX + Math.ceil(fW * 0.51);
+
+    for (const c of merged) {
+      for (const p of c.pixels) {
+        const px = p % w;
+        const py = (p - px) / w;
+        if (side === 'left' && px > bridgeLimitX) continue;
+        if (side === 'right' && px < bridgeLimitX) continue;
+        if (px < minGuardX || px > maxGuardX) continue;
+        sideMask[p] = 1;
+        if (px < sMinX) sMinX = px;
+        if (px > sMaxX) sMaxX = px;
+        if (py < sMinY) sMinY = py;
+        if (py > sMaxY) sMaxY = py;
+      }
+    }
+
+    if (sMaxX <= sMinX || sMaxY <= sMinY) return { mask: new Uint8Array(0), box: null };
+
+    // 1) Row horizontal closure (bridges interior stickers & small decals inside the lens opening)
+    const maxRowSpan = Math.round(fW * 0.44);
+    for (let y = sMinY; y <= sMaxY; y++) {
+      let lx = -1;
+      let rx = -1;
+      for (let x = sMinX; x <= sMaxX; x++) {
+        if (sideMask[y * w + x]) {
+          if (lx === -1) lx = x;
+          rx = x;
+        }
+      }
+      if (lx !== -1 && rx > lx && rx - lx <= maxRowSpan) {
+        for (let x = lx; x <= rx; x++) {
+          sideMask[y * w + x] = 1;
+        }
+      }
+    }
+
+    // 2) Column vertical closure (bridges horizontal folded temple arms passing behind the lens!)
+    const maxColSpan = Math.round(fH * 0.86);
+    for (let x = sMinX; x <= sMaxX; x++) {
+      let ty = -1;
+      let by = -1;
+      for (let y = sMinY; y <= sMaxY; y++) {
+        if (sideMask[y * w + x]) {
+          if (ty === -1) ty = y;
+          by = y;
+        }
+      }
+      if (ty !== -1 && by > ty && by - ty <= maxColSpan) {
+        for (let y = ty; y <= by; y++) {
+          sideMask[y * w + x] = 1;
+        }
+      }
+    }
+
+    // 3) Repeat row closure once after vertical closure so full contour stays convexly solid
+    for (let y = sMinY; y <= sMaxY; y++) {
+      let lx = -1;
+      let rx = -1;
+      for (let x = sMinX; x <= sMaxX; x++) {
+        if (sideMask[y * w + x]) {
+          if (lx === -1) lx = x;
+          rx = x;
+        }
+      }
+      if (lx !== -1 && rx > lx && rx - lx <= maxRowSpan) {
+        for (let x = lx; x <= rx; x++) {
+          sideMask[y * w + x] = 1;
+        }
+      }
+    }
+
+    // 4) Enclosed-island flood fill inside side bounding box (captures floating X-EYE stickers)
+    const bx0 = Math.max(0, sMinX - 1);
+    const bx1 = Math.min(w - 1, sMaxX + 1);
+    const by0 = Math.max(0, sMinY - 1);
+    const by1 = Math.min(h - 1, sMaxY + 1);
+    const bw = bx1 - bx0 + 1;
+    const bh = by1 - by0 + 1;
+    const subVisited = new Uint8Array(bw * bh);
+    const subQ = new Int32Array(bw * bh);
+    let sqh = 0;
+    let sqt = 0;
+
+    const trySub = (gx: number, gy: number) => {
+      const lx = gx - bx0;
+      const ly = gy - by0;
+      const sp = ly * bw + lx;
+      if (subVisited[sp] || sideMask[gy * w + gx]) return;
+      subVisited[sp] = 1;
+      subQ[sqt++] = gy * w + gx;
+    };
+
+    for (let gx = bx0; gx <= bx1; gx++) {
+      trySub(gx, by0);
+      trySub(gx, by1);
+    }
+    for (let gy = by0 + 1; gy < by1; gy++) {
+      trySub(bx0, gy);
+      trySub(bx1, gy);
+    }
+    while (sqh < sqt) {
+      const cp = subQ[sqh++];
+      const cx = cp % w;
+      const cy = (cp - cx) / w;
+      if (cx > bx0) trySub(cx - 1, cy);
+      if (cx < bx1) trySub(cx + 1, cy);
+      if (cy > by0) trySub(cx, cy - 1);
+      if (cy < by1) trySub(cx, cy + 1);
+    }
+    for (let gy = sMinY; gy <= sMaxY; gy++) {
+      for (let gx = sMinX; gx <= sMaxX; gx++) {
+        const sp = (gy - by0) * bw + (gx - bx0);
+        if (!subVisited[sp]) {
+          sideMask[gy * w + gx] = 1;
+        }
+      }
+    }
+
+    // Recompute exact closed box
+    let minX = w;
+    let maxX = -1;
+    let minY = h;
+    let maxY = -1;
+    let count = 0;
+    for (let gy = sMinY; gy <= sMaxY; gy++) {
+      for (let gx = sMinX; gx <= sMaxX; gx++) {
+        if (sideMask[gy * w + gx]) {
+          count++;
+          if (gx < minX) minX = gx;
+          if (gx > maxX) maxX = gx;
+          if (gy < minY) minY = gy;
+          if (gy > maxY) maxY = gy;
+        }
+      }
+    }
+    if (count < Math.max(18, Math.round(fW * fH * 0.02))) {
+      return { mask: new Uint8Array(0), box: null };
+    }
+
+    return {
+      mask: sideMask,
+      box: {
+        cx: Number((((minX + maxX) * 0.5) / Math.max(1, w)).toFixed(4)),
+        cy: Number((((minY + maxY) * 0.5) / Math.max(1, h)).toFixed(4)),
+        w: Number(((maxX - minX + 1) / Math.max(1, w)).toFixed(4)),
+        h: Number(((maxY - minY + 1) / Math.max(1, h)).toFixed(4)),
+      },
+    };
+  };
+
+  const leftSide = buildClosedSideMask('left');
+  const rightSide = buildClosedSideMask('right');
+
+  // Sample original raw interior pixels BEFORE hollowing to infer optical vs sunglass default tint
   let tintedSamples = 0;
   let totalLensSamples = 0;
   let sumLr = 0;
   let sumLg = 0;
   let sumLb = 0;
-  for (const pk of [leftPocket, rightPocket]) {
-    if (!pk) continue;
-    for (const p of pk.pixels) {
+
+  for (const sideMask of [leftSide.mask, rightSide.mask]) {
+    if (!sideMask.length) continue;
+    for (let p = 0; p < total; p++) {
+      if (!sideMask[p]) continue;
       const i = p * 4;
       const r = rawRgba[i];
       const g = rawRgba[i + 1];
@@ -1009,59 +1233,239 @@ export function refineGlassesMaskAndDecontaminate(
     sampledLensColor = '#334155';
   }
 
-  // Apply semi-transparent glass (clear optical alpha ~ 18..34; sunglasses alpha ~ 142..182, NEVER opaque 255)
-  for (const pk of [leftPocket, rightPocket]) {
-    if (!pk) continue;
-    const spanY = Math.max(1, pk.maxY - pk.minY);
-    for (const p of pk.pixels) {
-      const i = p * 4;
-      const x = p % w;
-      const y = (p - x) / w;
-      const t = (y - pk.minY) / spanY;
-      const sheen = Math.max(0, 1 - Math.abs((x / Math.max(1, w)) * 1.2 - (y / Math.max(1, h)) * 0.85 - 0.12) * 3.5);
+  // Strict Alpha = 0 hollowing on ALL pixels inside both lens regions (removes folded temples & lens stickers!)
+  for (const sideMask of [leftSide.mask, rightSide.mask]) {
+    if (!sideMask.length) continue;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        if (!sideMask[p]) continue;
+        const i = p * 4;
+        workPixels[i] = 0;
+        workPixels[i + 1] = 0;
+        workPixels[i + 2] = 0;
+        workPixels[i + 3] = 0;
 
-      if (isSun) {
-        const r = rawRgba[i];
-        const g = rawRgba[i + 1];
-        const b = rawRgba[i + 2];
-        refinedPixels[i] = Math.min(255, Math.round(r + sheen * 18));
-        refinedPixels[i + 1] = Math.min(255, Math.round(g + sheen * 18));
-        refinedPixels[i + 2] = Math.min(255, Math.round(b + sheen * 20));
-        // Semi-transparent tinted sunglasses (56%..72% opacity, never solid 255)
-        refinedPixels[i + 3] = Math.round(145 + sheen * 32);
-      } else {
-        // Clear optical glass: ultra-subtle white reflection (7%..13% opacity => alpha 18..34)
-        refinedPixels[i] = 246;
-        refinedPixels[i + 1] = 250;
-        refinedPixels[i + 2] = 255;
-        refinedPixels[i + 3] = Math.round(18 + (1 - t) * 10 + sheen * 6);
+        lensMaskPixels[i] = 255;
+        lensMaskPixels[i + 1] = 255;
+        lensMaskPixels[i + 2] = 255;
+        lensMaskPixels[i + 3] = 255;
       }
-
-      lensMaskPixels[i] = 255;
-      lensMaskPixels[i + 1] = 255;
-      lensMaskPixels[i + 2] = 255;
-      lensMaskPixels[i + 3] = 255;
     }
   }
 
-  const toBox = (pk: (typeof pockets)[number] | null, fallbackCx: number): LensRegionBox =>
-    pk
-      ? {
-          cx: Number((((pk.minX + pk.maxX) * 0.5) / Math.max(1, w)).toFixed(4)),
-          cy: Number((((pk.minY + pk.maxY) * 0.5) / Math.max(1, h)).toFixed(4)),
-          w: Number(((pk.maxX - pk.minX + 1) / Math.max(1, w)).toFixed(4)),
-          h: Number(((pk.maxY - pk.minY + 1) / Math.max(1, h)).toFixed(4)),
+  return {
+    lensMaskPixels,
+    detectedCat,
+    sampledLensColor,
+    leftLensBox: leftSide.box || defaultLeft,
+    rightLensBox: rightSide.box || defaultRight,
+  };
+}
+
+/**
+ * Pure Step 3 — Mask Refinement, Halo Cleanup, Edge Color Decontamination,
+ * Crystal Frame Visibility Boost, and Complete Inner Lens Hollowing (`Alpha = 0`):
+ *  - Preserves thin metallic wires & crystal bevels (zero global color keying).
+ *  - Decontaminates outer edge RGB colors away from the sampled background tint.
+ *  - Hollows both inner lens apertures completely to `Alpha = 0` so `frontTexture` contains ONLY the clean frame.
+ */
+export function refineGlassesMaskAndDecontaminate(
+  rawRgba: Uint8ClampedArray,
+  initialMask: Uint8Array,
+  w: number,
+  h: number,
+  options: { category?: FrameCat; outerBg?: RGBColor; skipLensHollowing?: boolean } = {}
+): {
+  refinedPixels: Uint8ClampedArray;
+  lensMaskPixels: Uint8ClampedArray;
+  outerBg: RGBColor;
+  detectedCat: FrameCat;
+  sampledLensColor: string;
+  leftLensBox: LensRegionBox;
+  rightLensBox: LensRegionBox;
+} {
+  const total = w * h;
+  const outerBg = options.outerBg || sampleOuterCornerMedianColor(rawRgba, w, h);
+  const refinedPixels = new Uint8ClampedArray(rawRgba);
+  const edgeMag = computeMultiChannelEdgeMap(rawRgba, w, h);
+
+  // 1) Guard thin metallic & crystal rims during mild outer-fringe cleanup
+  const cleaned = new Uint8Array(total);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const a = initialMask[p];
+      if (a < 24) {
+        cleaned[p] = 0;
+        continue;
+      }
+
+      const nL = x > 0 ? initialMask[p - 1] : 0;
+      const nR = x < w - 1 ? initialMask[p + 1] : 0;
+      const nU = y > 0 ? initialMask[p - w] : 0;
+      const nD = y < h - 1 ? initialMask[p + w] : 0;
+      const minNb = Math.min(nL, nR, nU, nD);
+
+      const isThinWireOrBevel =
+        ((nU < 40 && nD < 40) || (nL < 40 && nR < 40)) && (a >= 120 || edgeMag[p] >= 14);
+      const bgContrast = rgbDist(
+        rawRgba[p * 4],
+        rawRgba[p * 4 + 1],
+        rawRgba[p * 4 + 2],
+        outerBg.r,
+        outerBg.g,
+        outerBg.b
+      );
+
+      if (isThinWireOrBevel && (bgContrast >= 24 || edgeMag[p] >= 16)) {
+        cleaned[p] = a;
+      } else {
+        cleaned[p] = minNb < 72 && edgeMag[p] < 20 ? Math.min(a, Math.max(minNb, 92)) : a;
+      }
+    }
+  }
+
+  // 2) Slight edge feathering strictly along 1px outer silhouette transitions
+  const feathered = new Uint8Array(cleaned);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const c = cleaned[p];
+      if (c === 0 || c === 255) {
+        const avgNb = (cleaned[p - 1] + cleaned[p + 1] + cleaned[p - w] + cleaned[p + w]) * 0.25;
+        if (Math.abs(c - avgNb) > 28) {
+          feathered[p] = Math.round(c * 0.7 + avgNb * 0.3);
         }
-      : { cx: fallbackCx, cy: 0.5, w: 0.34, h: 0.7 };
+      }
+    }
+  }
+
+  // 3) Edge color decontamination against sampled outer background
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const i = p * 4;
+      const a = feathered[p];
+      if (a <= 14) {
+        refinedPixels[i] = 0;
+        refinedPixels[i + 1] = 0;
+        refinedPixels[i + 2] = 0;
+        refinedPixels[i + 3] = 0;
+        continue;
+      }
+
+      refinedPixels[i + 3] = a;
+      const nearBoundary =
+        x === 0 ||
+        x === w - 1 ||
+        y === 0 ||
+        y === h - 1 ||
+        feathered[p - 1] < 200 ||
+        feathered[p + 1] < 200 ||
+        feathered[p - w] < 200 ||
+        feathered[p + w] < 200;
+
+      if (nearBoundary) {
+        const r = rawRgba[i];
+        const g = rawRgba[i + 1];
+        const b = rawRgba[i + 2];
+        const bgDiff = rgbDist(r, g, b, outerBg.r, outerBg.g, outerBg.b);
+
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        let sc = 0;
+        for (let dy = -3; dy <= 3; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          for (let dx = -3; dx <= 3; dx++) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            const np = ny * w + nx;
+            if (feathered[np] >= 210) {
+              const ni = np * 4;
+              const nDiff = rgbDist(rawRgba[ni], rawRgba[ni + 1], rawRgba[ni + 2], outerBg.r, outerBg.g, outerBg.b);
+              if (nDiff > 24) {
+                sr += rawRgba[ni];
+                sg += rawRgba[ni + 1];
+                sb += rawRgba[ni + 2];
+                sc++;
+              }
+            }
+          }
+        }
+
+        if (sc > 0) {
+          const ir = sr / sc;
+          const ig = sg / sc;
+          const ib = sb / sc;
+          const intDiff = rgbDist(ir, ig, ib, outerBg.r, outerBg.g, outerBg.b);
+          if (bgDiff < intDiff * 0.65) {
+            const pull = a < 210 ? 0.74 : 0.45;
+            refinedPixels[i] = Math.max(0, Math.min(255, Math.round(r * (1 - pull) + ir * pull)));
+            refinedPixels[i + 1] = Math.max(0, Math.min(255, Math.round(g * (1 - pull) + ig * pull)));
+            refinedPixels[i + 2] = Math.max(0, Math.min(255, Math.round(b * (1 - pull) + ib * pull)));
+          }
+        }
+      }
+    }
+  }
+
+  // 4) Detect exterior from border flood fill
+  const exterior = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let qh = 0;
+  let qt = 0;
+  const pushExt = (p: number) => {
+    if (!exterior[p] && feathered[p] < 48) {
+      exterior[p] = 1;
+      queue[qt++] = p;
+    }
+  };
+  for (let x = 0; x < w; x++) {
+    pushExt(x);
+    pushExt((h - 1) * w + x);
+  }
+  for (let y = 1; y < h - 1; y++) {
+    pushExt(y * w);
+    pushExt(y * w + w - 1);
+  }
+  while (qh < qt) {
+    const p = queue[qh++];
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0) pushExt(p - 1);
+    if (x < w - 1) pushExt(p + 1);
+    if (y > 0) pushExt(p - w);
+    if (y < h - 1) pushExt(p + w);
+  }
+
+  // 5) Completely hollow both inner lens contours to Alpha = 0 (clearing folded arms & stickers)
+  const hollowed = options.skipLensHollowing
+    ? {
+        lensMaskPixels: new Uint8ClampedArray(total * 4),
+        detectedCat: (options.category || 'med') as FrameCat,
+        sampledLensColor: options.category === 'sun' ? '#334155' : '#dbeafe',
+        leftLensBox: { cx: 0.275, cy: 0.5, w: 0.34, h: 0.7 },
+        rightLensBox: { cx: 0.725, cy: 0.5, w: 0.34, h: 0.7 },
+      }
+    : hollowInnerLensApertures(refinedPixels, rawRgba, w, h, exterior, outerBg, {
+        category: options.category,
+        edgeMap: edgeMag,
+      });
+
+  // 6) Reinforce transparent/crystal frame visibility & bevel contrast on the remaining frame pixels
+  boostCrystalFrameVisibility(refinedPixels, rawRgba, w, h, exterior, outerBg, edgeMag);
 
   return {
     refinedPixels,
-    lensMaskPixels,
+    lensMaskPixels: hollowed.lensMaskPixels,
     outerBg,
-    detectedCat,
-    sampledLensColor,
-    leftLensBox: toBox(leftPocket, 0.275),
-    rightLensBox: toBox(rightPocket, 0.725),
+    detectedCat: hollowed.detectedCat,
+    sampledLensColor: hollowed.sampledLensColor,
+    leftLensBox: hollowed.leftLensBox,
+    rightLensBox: hollowed.rightLensBox,
   };
 }
 
@@ -1489,7 +1893,9 @@ export async function processGlassesImage(
   file: File | Blob,
   options: ProcessGlassesImageOptions = {}
 ): Promise<ProcessedGlassesResult> {
-  const maxSidePx = Math.min(1024, options.maxSidePx || 1024);
+  const maxSidePx = options.inputAlreadyCut
+    ? Math.min(1600, options.maxSidePx || 1600)
+    : Math.min(1024, options.maxSidePx || 1024);
   const canvases: AnyCanvas[] = [];
   const track = <T extends AnyCanvas>(c: T): T => {
     canvases.push(c);
@@ -1504,21 +1910,96 @@ export async function processGlassesImage(
     const rawRgba = get2dCtx(sourceCanvas).getImageData(0, 0, sw, sh).data;
     const outerBg = sampleOuterCornerMedianColor(rawRgba, sw, sh);
 
-    let nnMask: { alphaMask: Uint8Array; backend: SegmentationBackend } | null = null;
-    if (!options.skipNeuralModel) {
-      options.onStage?.('جاري عزل النظارة محلياً بالذكاء الاصطناعي...');
-      nnMask = await runLocalU2NetMask(sourceCanvas);
-    } else {
-      options.onStage?.('جاري العزل الهندسي السريع عبر Canvas...');
-    }
-    const backendUsed: SegmentationBackend = nnMask ? nnMask.backend : 'fallback';
-    const initialMask = nnMask ? nnMask.alphaMask : buildFallbackForegroundMask(rawRgba, sw, sh, outerBg);
+    let backendUsed: SegmentationBackend = 'fallback';
+    let refined: {
+      refinedPixels: Uint8ClampedArray;
+      lensMaskPixels: Uint8ClampedArray;
+      outerBg: RGBColor;
+      detectedCat: FrameCat;
+      sampledLensColor: string;
+      leftLensBox: LensRegionBox;
+      rightLensBox: LensRegionBox;
+    };
 
-    options.onStage?.('جاري تنقية الحواف وإزالة الهالات والعدسات...');
-    const refined = refineGlassesMaskAndDecontaminate(rawRgba, initialMask, sw, sh, {
-      category: options.category,
-      outerBg,
-    });
+    if (options.inputAlreadyCut) {
+      options.onStage?.('جاري قراءة قناة الشفافية وحساب قناع العدسات...');
+      const total = sw * sh;
+      const refinedPixels = new Uint8ClampedArray(rawRgba);
+      const exterior = new Uint8Array(total);
+      const queue = new Int32Array(total);
+      let qh = 0;
+      let qt = 0;
+      const pushExt = (p: number) => {
+        if (!exterior[p] && rawRgba[p * 4 + 3] < 48) {
+          exterior[p] = 1;
+          queue[qt++] = p;
+        }
+      };
+      for (let x = 0; x < sw; x++) {
+        pushExt(x);
+        pushExt((sh - 1) * sw + x);
+      }
+      for (let y = 1; y < sh - 1; y++) {
+        pushExt(y * sw);
+        pushExt(y * sw + sw - 1);
+      }
+      while (qh < qt) {
+        const p = queue[qh++];
+        const x = p % sw;
+        const y = (p - x) / sw;
+        if (x > 0) pushExt(p - 1);
+        if (x < sw - 1) pushExt(p + 1);
+        if (y > 0) pushExt(p - sw);
+        if (y < sh - 1) pushExt(p + sw);
+      }
+
+      const hollowed =
+        options.angleType === 'angled45'
+          ? {
+              lensMaskPixels: new Uint8ClampedArray(total * 4),
+              detectedCat: (options.category || 'med') as FrameCat,
+              sampledLensColor: options.category === 'sun' ? '#334155' : '#dbeafe',
+              leftLensBox: { cx: 0.275, cy: 0.5, w: 0.34, h: 0.7 },
+              rightLensBox: { cx: 0.725, cy: 0.5, w: 0.34, h: 0.7 },
+            }
+          : hollowInnerLensApertures(new Uint8ClampedArray(rawRgba), rawRgba, sw, sh, exterior, outerBg, {
+              category: options.category,
+            });
+
+      refined = {
+        refinedPixels,
+        lensMaskPixels: hollowed.lensMaskPixels,
+        outerBg,
+        detectedCat: hollowed.detectedCat,
+        sampledLensColor: hollowed.sampledLensColor,
+        leftLensBox: hollowed.leftLensBox,
+        rightLensBox: hollowed.rightLensBox,
+      };
+    } else {
+      let nnMask: { alphaMask: Uint8Array; backend: SegmentationBackend } | null = null;
+      if (!options.skipNeuralModel) {
+        options.onStage?.('جاري عزل النظارة محلياً بالذكاء الاصطناعي...');
+        nnMask = await runLocalU2NetMask(sourceCanvas);
+      } else {
+        options.onStage?.('جاري العزل الهندسي السريع عبر Canvas...');
+      }
+      backendUsed = nnMask ? nnMask.backend : 'fallback';
+      const fallbackMask = buildFallbackForegroundMask(rawRgba, sw, sh, outerBg);
+      let initialMask = fallbackMask;
+      if (nnMask) {
+        initialMask = new Uint8Array(sw * sh);
+        for (let p = 0; p < sw * sh; p++) {
+          initialMask[p] = Math.max(nnMask.alphaMask[p], fallbackMask[p] >= 120 ? Math.round(fallbackMask[p] * 0.85) : 0);
+        }
+      }
+
+      options.onStage?.('جاري تنقية الحواف وإزالة الهالات والعدسات...');
+      refined = refineGlassesMaskAndDecontaminate(rawRgba, initialMask, sw, sh, {
+        category: options.category,
+        outerBg,
+        skipLensHollowing: options.angleType === 'angled45',
+      });
+    }
 
     // Quality evaluation prior to tight cropping so border/coverage ratios remain accurate
     const qualityAssessment = assessGlassesSegmentationQuality(
@@ -1530,8 +2011,10 @@ export async function processGlassesImage(
       backendUsed
     );
 
-    options.onStage?.('جاري موازنة الإضاءة والألوان...');
-    normalizeLightingAutoLevelsGrayWorld(refined.refinedPixels, sw, sh);
+    if (!options.inputAlreadyCut) {
+      options.onStage?.('جاري موازنة الإضاءة والألوان...');
+      normalizeLightingAutoLevelsGrayWorld(refined.refinedPixels, sw, sh);
+    }
 
     const refinedCanvas = track(createWorkCanvas(sw, sh));
     const refCtx = get2dCtx(refinedCanvas);

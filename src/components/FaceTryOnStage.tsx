@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { FaceShape, FrameSize, Product, ProductImage } from '../types';
 import { useDeviceCapabilities } from '../utils/deviceCapabilities';
 import {
@@ -7,6 +9,7 @@ import {
   selectGlassesAngleLayers,
 } from '../ai';
 import {
+  EMASmoother,
   FRAME_SIZE_SCALE,
   FaceTrackingFrame,
   FaceTrackingSmoother,
@@ -15,6 +18,7 @@ import {
   computeCalibratedPlacement,
   computeMetric3DPlacement,
   extractTrackingFromLandmarks,
+  getFaceLandmarker,
 } from '../utils/faceTracker';
 import { Eyewear3DARHandle, Eyewear3DARStage } from './Eyewear3DARStage';
 import { CustomerPhotoTryOn } from './CustomerPhotoTryOn';
@@ -25,11 +29,727 @@ import { resolveStoreFrontUrl, resolveTryOnFrontUrl } from '../utils/bulkFramePr
 import { resolveProductOpticalDimensions } from '../utils/opticalDimensions';
 import { recordStoreFriendShare } from '../utils/storeAnalytics';
 import {
+  buildEyewear3DGroup,
+  createHeadOccluderMesh,
+  detectSoftwareWebGL,
+  disposeThreeObject,
+  updateEyewear3DLive,
+} from '../utils/eyewear3DBuilder';
+import {
   BRIDGE_OFFSET_DOWN_MM,
   PANTOSCOPIC_TILT_DEG,
   TEMPLE_TIP_BEND_DEG,
   TRYON_FLAGS,
+  resolveTryOnHardwareProfile,
 } from '../config/tryonFlags';
+
+const LENS_COLOR_SWATCHES: Array<{ id: string; label: string; color: string; bg: string }> = [
+  { id: 'clear', label: 'شفاف', color: 'clear', bg: 'linear-gradient(135deg,#f8fafc,#cbd5e1)' },
+  { id: 'brown', label: 'بني', color: '#6b3a19', bg: '#6b3a19' },
+  { id: 'green', label: 'أخضر', color: '#175436', bg: '#175436' },
+  { id: 'blue', label: 'أزرق', color: '#1e449c', bg: '#1e449c' },
+  {
+    id: 'reflective',
+    label: 'عاكس',
+    color: '#9fb0c4',
+    bg: 'linear-gradient(135deg,#64748b,#f1f5f9,#475569)',
+  },
+  { id: 'amber', label: 'كهرماني', color: '#b45309', bg: '#b45309' },
+];
+
+function createSoftShadowCanvasTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(64, 32, 4, 64, 32, 58);
+    g.addColorStop(0, 'rgba(0,0,0,0.42)');
+    g.addColorStop(0.55, 'rgba(0,0,0,0.16)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 64);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+interface UShapeEyewear3DStageProps {
+  product: Product;
+  frontImageUrl?: string;
+  sideImageUrl?: string;
+  lensMaskUrl?: string;
+  frameColor: string;
+  lensColor: string;
+  frameSize: FrameSize;
+  coatingId?: string;
+  stageW: number;
+  stageH: number;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
+  active?: boolean;
+  onLandmarksFrame?: (pts: { x: number; y: number; z: number }[] | null) => void;
+  placement?: Metric3DPlacement;
+  lightingBiasX?: number;
+  lightingExposure?: number;
+  onWebGLFailed?: () => void;
+}
+
+const UShapeEyewear3DStage = forwardRef<Eyewear3DARHandle, UShapeEyewear3DStageProps>(
+  function UShapeEyewear3DStage(
+    {
+      product,
+      frontImageUrl,
+      sideImageUrl,
+      lensMaskUrl,
+      frameColor,
+      lensColor,
+      frameSize,
+      coatingId = 'ar',
+      stageW,
+      stageH,
+      videoRef,
+      active = true,
+      onLandmarksFrame,
+      placement,
+      lightingBiasX = 0,
+      lightingExposure = 1.05,
+      onWebGLFailed,
+    },
+    ref
+  ) {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const threeRef = useRef<{
+      renderer: THREE.WebGLRenderer;
+      scene: THREE.Scene;
+      camera: THREE.PerspectiveCamera;
+      pmrem: THREE.PMREMGenerator;
+      envRT: THREE.WebGLRenderTarget;
+      anchorGroup: THREE.Group;
+      eyewearGroup: THREE.Group | null;
+      headOccluder: THREE.Mesh;
+      noseOccluder: THREE.Mesh;
+      leftEarOccluder: THREE.Mesh;
+      rightEarOccluder: THREE.Mesh;
+      softShadowMesh: THREE.Mesh;
+      keyLight: THREE.DirectionalLight;
+      isSoftwareGl: boolean;
+      hwProfile: ReturnType<typeof resolveTryOnHardwareProfile>;
+      degraded: { reflection: boolean; shadows: boolean; ear: boolean; nose: boolean };
+    } | null>(null);
+
+    const buildTokenRef = useRef(0);
+    const smootherRef = useRef(new FaceTrackingSmoother());
+    const emaRef = useRef(new EMASmoother(0.38, 0.32));
+    const latestPropsRef = useRef({
+      product,
+      frameSize,
+      stageW: Math.max(1, stageW),
+      stageH: Math.max(1, stageH),
+      active,
+      onLandmarksFrame,
+      placement,
+      lightingBiasX,
+      lightingExposure,
+      onWebGLFailed,
+    });
+    latestPropsRef.current = {
+      product,
+      frameSize,
+      stageW: Math.max(1, stageW),
+      stageH: Math.max(1, stageH),
+      active,
+      onLandmarksFrame,
+      placement,
+      lightingBiasX,
+      lightingExposure,
+      onWebGLFailed,
+    };
+
+    const opticalSpec = resolveProductOpticalDimensions(product);
+    const cal = product.modelCalibration || {};
+    const frameWidthMm =
+      product.totalFrameWidthMm ?? cal.totalFrameWidthMm ?? cal.frameWidthMm ?? opticalSpec.totalFrameWidthMm;
+    const fitScale = cal.fitScale ?? 1.0;
+    const eyeLineOffset = cal.eyeLineOffset ?? 0.04;
+    const resolvedAspect = cal.aspectRatio || product.aspectRatio || 0.41;
+
+    const applyPoseAndRender = useCallback(
+      (
+        pose: {
+          cx: number;
+          cy: number;
+          glassesWidth: number;
+          cheekSpanPx: number;
+          yawDeg: number;
+          pitchDeg: number;
+          rollDeg: number;
+          pxPerMm: number;
+          noseOffsetPx?: { dx: number; dy: number };
+          earOffsetY?: { left: number; right: number };
+        },
+        useEma: boolean
+      ) => {
+        const t = threeRef.current;
+        if (!t || !t.eyewearGroup) return;
+
+        const w = Math.max(1, latestPropsRef.current.stageW);
+        const h = Math.max(1, latestPropsRef.current.stageH);
+        const sm = useEma
+          ? emaRef.current.update({
+              cx: pose.cx,
+              cy: pose.cy,
+              pxPerMm: pose.pxPerMm,
+              glassesWidth: pose.glassesWidth,
+              cheekSpanPx: pose.cheekSpanPx,
+              yaw: pose.yawDeg,
+              pitch: pose.pitchDeg,
+              roll: pose.rollDeg,
+            })
+          : {
+              cx: pose.cx,
+              cy: pose.cy,
+              pxPerMm: pose.pxPerMm,
+              glassesWidth: pose.glassesWidth,
+              cheekSpanPx: pose.cheekSpanPx,
+              yaw: pose.yawDeg,
+              pitch: pose.pitchDeg,
+              roll: pose.rollDeg,
+            };
+
+        const fovRad = (t.camera.fov * Math.PI) / 180;
+        const modelWidthUnits = frameWidthMm / 100;
+        const safeGlassesW = Math.max(24, sm.glassesWidth);
+        const worldPerPx = modelWidthUnits / safeGlassesW;
+        const worldStageH = Math.max(0.4, h * worldPerPx);
+        const camDist = Math.max(1.2, worldStageH / (2 * Math.tan(fovRad * 0.5)));
+
+        t.camera.aspect = Math.max(0.2, w / h);
+        t.camera.position.set(0, 0, camDist);
+        t.camera.updateProjectionMatrix();
+
+        const worldX = (sm.cx - w * 0.5) * worldPerPx;
+        const worldY = -(sm.cy - h * 0.5) * worldPerPx;
+        t.anchorGroup.position.set(worldX, worldY, 0);
+
+        const pantoRad =
+          t.hwProfile.initialNasalPantoscopicEnabled && !t.degraded.nose
+            ? (PANTOSCOPIC_TILT_DEG * Math.PI) / 180
+            : 0;
+        t.anchorGroup.rotation.order = 'YXZ';
+        t.anchorGroup.rotation.set(
+          (sm.pitch * 0.72 * Math.PI) / 180 + pantoRad,
+          (sm.yaw * 0.94 * Math.PI) / 180,
+          (-sm.roll * Math.PI) / 180
+        );
+        t.anchorGroup.visible = true;
+
+        // Anatomical head sphere occluder
+        t.headOccluder.visible = true;
+        const occScaleX = Math.max(0.74, Math.min(1.36, (sm.cheekSpanPx * worldPerPx) / 1.38));
+        t.headOccluder.scale.set(occScaleX, 1, occScaleX);
+
+        // Nose bridge occluder following MediaPipe nose landmarks [6, 197, 195, 5, 4]
+        const noseEnabled = t.hwProfile.initialNoseOcclusionEnabled && !t.degraded.nose;
+        t.noseOccluder.visible = noseEnabled;
+        if (noseEnabled) {
+          const ndx = pose.noseOffsetPx
+            ? Math.max(-0.14, Math.min(0.14, pose.noseOffsetPx.dx * worldPerPx))
+            : 0;
+          const ndy = pose.noseOffsetPx
+            ? Math.max(-0.22, Math.min(0.08, -pose.noseOffsetPx.dy * worldPerPx))
+            : -0.09;
+          t.noseOccluder.position.set(ndx, ndy, -0.115);
+        }
+
+        // Ear pinna occluders so curved temple rear tips tuck cleanly behind ears
+        const earEnabled = t.hwProfile.initialEarFeatherOcclusionEnabled && !t.degraded.ear;
+        t.leftEarOccluder.visible = earEnabled;
+        t.rightEarOccluder.visible = earEnabled;
+        if (earEnabled) {
+          const templeLenUnits = opticalSpec.templeLengthMm / 100;
+          const earOffsetX = modelWidthUnits * 0.5 + 0.045;
+          const earZ = -templeLenUnits * 0.88;
+          const leftY = pose.earOffsetY
+            ? Math.max(-0.18, Math.min(0.16, -pose.earOffsetY.left * worldPerPx))
+            : 0.02;
+          const rightY = pose.earOffsetY
+            ? Math.max(-0.18, Math.min(0.16, -pose.earOffsetY.right * worldPerPx))
+            : 0.02;
+          t.leftEarOccluder.position.set(-earOffsetX, leftY, earZ);
+          t.rightEarOccluder.position.set(earOffsetX, rightY, earZ);
+        }
+
+        // Soft nasal contact shadow
+        t.softShadowMesh.visible = t.hwProfile.initialSoftShadowsEnabled && !t.degraded.shadows;
+        t.keyLight.position.x = 1.4 + latestPropsRef.current.lightingBiasX * 2.2;
+        t.renderer.toneMappingExposure = Math.max(
+          0.82,
+          Math.min(1.42, latestPropsRef.current.lightingExposure)
+        );
+        t.scene.environment =
+          t.hwProfile.initialReflectionEnabled && !t.degraded.reflection ? t.envRT.texture : null;
+
+        t.renderer.render(t.scene, t.camera);
+      },
+      [frameWidthMm, opticalSpec.templeLengthMm]
+    );
+
+    useImperativeHandle(ref, () => ({
+      renderAndCapture: () => {
+        const t = threeRef.current;
+        if (!t) return null;
+        t.renderer.render(t.scene, t.camera);
+        return t.renderer.domElement;
+      },
+    }));
+
+    // Initialize WebGLRenderer, RoomEnvironment, and anatomical occluders once
+    useEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          alpha: true,
+          antialias: true,
+          preserveDrawingBuffer: true,
+          powerPreference: 'high-performance',
+        });
+      } catch {
+        latestPropsRef.current.onWebGLFailed?.();
+        return;
+      }
+
+      const gl = renderer.getContext();
+      if (!gl) {
+        renderer.dispose();
+        latestPropsRef.current.onWebGLFailed?.();
+        return;
+      }
+
+      const isSoftwareGl = detectSoftwareWebGL(gl);
+      const hwProfile = resolveTryOnHardwareProfile(isSoftwareGl);
+      const maxDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+      renderer.setPixelRatio(maxDpr);
+      renderer.setSize(latestPropsRef.current.stageW, latestPropsRef.current.stageH, false);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.06;
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.display = 'block';
+      renderer.domElement.style.pointerEvents = 'none';
+
+      container.innerHTML = '';
+      container.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = hwProfile.initialReflectionEnabled ? envRT.texture : null;
+
+      scene.add(new THREE.HemisphereLight(0xf0f7ff, 0x1e293b, 0.78));
+      const keyLight = new THREE.DirectionalLight(0xfff6eb, 1.32);
+      keyLight.position.set(1.4, 2.0, 2.8);
+      scene.add(keyLight);
+
+      const camera = new THREE.PerspectiveCamera(
+        34,
+        Math.max(0.2, latestPropsRef.current.stageW / latestPropsRef.current.stageH),
+        0.1,
+        40
+      );
+
+      const anchorGroup = new THREE.Group();
+      anchorGroup.visible = false;
+      scene.add(anchorGroup);
+
+      const headOccluder = createHeadOccluderMesh();
+      anchorGroup.add(headOccluder);
+
+      const noseGeo = new THREE.SphereGeometry(1, 18, 14);
+      noseGeo.scale(0.095, 0.24, 0.115);
+      const occMat = new THREE.MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: true,
+        side: THREE.FrontSide,
+      });
+      const noseOccluder = new THREE.Mesh(noseGeo, occMat);
+      noseOccluder.name = 'ar_nose_occluder';
+      noseOccluder.renderOrder = 0;
+      noseOccluder.position.set(0, -0.09, -0.115);
+      noseOccluder.visible = hwProfile.initialNoseOcclusionEnabled;
+      anchorGroup.add(noseOccluder);
+
+      const earGeo = new THREE.SphereGeometry(1, 14, 12);
+      earGeo.scale(0.065, 0.23, 0.19);
+      const leftEarOccluder = new THREE.Mesh(earGeo, occMat.clone());
+      leftEarOccluder.name = 'ar_ear_left_occluder';
+      leftEarOccluder.renderOrder = 0;
+      leftEarOccluder.visible = hwProfile.initialEarFeatherOcclusionEnabled;
+      anchorGroup.add(leftEarOccluder);
+
+      const rightEarOccluder = new THREE.Mesh(earGeo.clone(), occMat.clone());
+      rightEarOccluder.name = 'ar_ear_right_occluder';
+      rightEarOccluder.renderOrder = 0;
+      rightEarOccluder.visible = hwProfile.initialEarFeatherOcclusionEnabled;
+      anchorGroup.add(rightEarOccluder);
+
+      const softShadowTex = createSoftShadowCanvasTexture();
+      const softShadowMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.46, 0.22),
+        new THREE.MeshBasicMaterial({
+          map: softShadowTex,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.55,
+          side: THREE.DoubleSide,
+        })
+      );
+      softShadowMesh.position.set(0, -0.08, -0.025);
+      softShadowMesh.renderOrder = 1;
+      softShadowMesh.visible = hwProfile.initialSoftShadowsEnabled;
+      anchorGroup.add(softShadowMesh);
+
+      threeRef.current = {
+        renderer,
+        scene,
+        camera,
+        pmrem,
+        envRT,
+        anchorGroup,
+        eyewearGroup: null,
+        headOccluder,
+        noseOccluder,
+        leftEarOccluder,
+        rightEarOccluder,
+        softShadowMesh,
+        keyLight,
+        isSoftwareGl,
+        hwProfile,
+        degraded: { reflection: false, shadows: false, ear: false, nose: false },
+      };
+
+      return () => {
+        const t = threeRef.current;
+        if (t) {
+          if (t.eyewearGroup) {
+            t.anchorGroup.remove(t.eyewearGroup);
+            disposeThreeObject(t.eyewearGroup);
+          }
+          disposeThreeObject(t.headOccluder);
+          disposeThreeObject(t.noseOccluder);
+          disposeThreeObject(t.leftEarOccluder);
+          disposeThreeObject(t.rightEarOccluder);
+          disposeThreeObject(t.softShadowMesh);
+          t.envRT.dispose();
+          t.pmrem.dispose();
+          t.renderer.dispose();
+        }
+        threeRef.current = null;
+        container.innerHTML = '';
+      };
+    }, []);
+
+    // Resize renderer when container bounds change
+    useEffect(() => {
+      const t = threeRef.current;
+      if (!t) return;
+      const w = Math.max(1, Math.round(stageW));
+      const h = Math.max(1, Math.round(stageH));
+      const maxDpr = t.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+      t.renderer.setPixelRatio(maxDpr);
+      t.renderer.setSize(w, h, false);
+      if (latestPropsRef.current.placement) {
+        const pl = latestPropsRef.current.placement;
+        applyPoseAndRender(
+          {
+            cx: pl.cx,
+            cy: pl.cy,
+            glassesWidth: pl.glassesWidth,
+            cheekSpanPx: pl.cheekSpanPx || pl.glassesWidth * 0.96,
+            yawDeg: pl.yawDeg,
+            pitchDeg: pl.pitchDeg,
+            rollDeg: pl.rollDeg,
+            pxPerMm: pl.pxPerMm || pl.glassesWidth / frameWidthMm,
+          },
+          false
+        );
+      }
+    }, [stageW, stageH, applyPoseAndRender, frameWidthMm]);
+
+    // Build U-shape composite eyewear group whenever frame/side/cutout changes
+    useEffect(() => {
+      const t = threeRef.current;
+      if (!t) return;
+      const token = ++buildTokenRef.current;
+      emaRef.current.reset();
+
+      let cancelled = false;
+      buildEyewear3DGroup({
+        cutoutUrl: frontImageUrl,
+        sideImageUrl,
+        lensMaskUrl,
+        frameWidthMm,
+        opticalDimensions: `${opticalSpec.lensWidthMm}-${opticalSpec.bridgeWidthMm}-${opticalSpec.templeLengthMm}`,
+        material: cal.material || (product.frameType === 'metal' ? 'metal' : 'tr_plastic'),
+        cat: product.cat,
+        type: product.type,
+        frameColor,
+        lensColor,
+        coatingId,
+        aspectRatio: resolvedAspect,
+        calibration: product.modelCalibration,
+      })
+        .then((group) => {
+          if (cancelled || token !== buildTokenRef.current || !threeRef.current) {
+            disposeThreeObject(group);
+            return;
+          }
+          if (t.eyewearGroup) {
+            t.anchorGroup.remove(t.eyewearGroup);
+            disposeThreeObject(t.eyewearGroup);
+          }
+          t.eyewearGroup = group;
+          t.anchorGroup.add(group);
+
+          if (latestPropsRef.current.placement) {
+            const pl = latestPropsRef.current.placement;
+            applyPoseAndRender(
+              {
+                cx: pl.cx,
+                cy: pl.cy,
+                glassesWidth: pl.glassesWidth,
+                cheekSpanPx: pl.cheekSpanPx || pl.glassesWidth * 0.96,
+                yawDeg: pl.yawDeg,
+                pitchDeg: pl.pitchDeg,
+                rollDeg: pl.rollDeg,
+                pxPerMm: pl.pxPerMm || pl.glassesWidth / frameWidthMm,
+              },
+              false
+            );
+          }
+        })
+        .catch(() => {
+          if (!cancelled && token === buildTokenRef.current) {
+            latestPropsRef.current.onWebGLFailed?.();
+          }
+        });
+
+      return () => {
+        cancelled = true;
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
+      product.id,
+      frontImageUrl,
+      sideImageUrl,
+      lensMaskUrl,
+      frameWidthMm,
+      frameColor,
+      product.cat,
+      product.type,
+      resolvedAspect,
+    ]);
+
+    // Live instant lens tint update (zero rebuild of front or temple textures)
+    useEffect(() => {
+      const t = threeRef.current;
+      if (!t?.eyewearGroup) return;
+      updateEyewear3DLive(t.eyewearGroup, {
+        lensColor,
+        coatingId,
+        cat: product.cat,
+        frameWidthMm,
+      });
+      if (latestPropsRef.current.placement) {
+        t.renderer.render(t.scene, t.camera);
+      }
+    }, [lensColor, coatingId, product.cat, frameWidthMm]);
+
+    // Photo mode: render whenever placement or lighting changes
+    useEffect(() => {
+      if (videoRef || !placement) return;
+      applyPoseAndRender(
+        {
+          cx: placement.cx,
+          cy: placement.cy,
+          glassesWidth: placement.glassesWidth,
+          cheekSpanPx: placement.cheekSpanPx || placement.glassesWidth * 0.96,
+          yawDeg: placement.yawDeg,
+          pitchDeg: placement.pitchDeg,
+          rollDeg: placement.rollDeg,
+          pxPerMm: placement.pxPerMm || placement.glassesWidth / frameWidthMm,
+        },
+        false
+      );
+    }, [videoRef, placement, lightingBiasX, lightingExposure, applyPoseAndRender, frameWidthMm]);
+
+    // Live Camera mode: MediaPipe tracking + FPS degradation + U-shape 3D render loop
+    useEffect(() => {
+      if (!videoRef) return;
+      let cancelled = false;
+      let rafId = 0;
+      let lastVideoTime = -1;
+      let landmarker: Awaited<ReturnType<typeof getFaceLandmarker>> | null = null;
+      let fpsFrames = 0;
+      let fpsWindowStart = performance.now();
+      let lowFpsStreak = 0;
+
+      getFaceLandmarker()
+        .then((lm) => {
+          if (!cancelled) landmarker = lm;
+        })
+        .catch(() => {});
+
+      const tick = () => {
+        if (cancelled) return;
+        rafId = requestAnimationFrame(tick);
+
+        const t = threeRef.current;
+        const video = videoRef.current;
+        const lp = latestPropsRef.current;
+        if (!t || !lp.active || !video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+          return;
+        }
+        if (!t.eyewearGroup) return;
+
+        const curTime = video.currentTime;
+        if (!landmarker || curTime === lastVideoTime) return;
+        lastVideoTime = curTime;
+
+        const now = performance.now();
+        fpsFrames++;
+        if (now - fpsWindowStart >= 1000) {
+          const fps = (fpsFrames * 1000) / Math.max(1, now - fpsWindowStart);
+          fpsFrames = 0;
+          fpsWindowStart = now;
+          if (fps < 20) {
+            lowFpsStreak++;
+            if (lowFpsStreak >= 2) {
+              lowFpsStreak = 0;
+              if (!t.degraded.reflection && t.hwProfile.initialReflectionEnabled) t.degraded.reflection = true;
+              else if (!t.degraded.shadows && t.hwProfile.initialSoftShadowsEnabled) t.degraded.shadows = true;
+              else if (!t.degraded.ear && t.hwProfile.initialEarFeatherOcclusionEnabled) t.degraded.ear = true;
+              else if (!t.degraded.nose && t.hwProfile.initialNoseOcclusionEnabled) t.degraded.nose = true;
+            }
+          } else {
+            lowFpsStreak = 0;
+          }
+        }
+
+        try {
+          const res = landmarker.detectForVideo(video, now);
+          const faces = res.faceLandmarks;
+          if (faces && faces.length > 0 && faces[0].length > 362) {
+            const pts = faces[0];
+            lp.onLandmarksFrame?.(pts);
+
+            const mat = res.facialTransformationMatrixes?.[0]?.data;
+            const raw = extractTrackingFromLandmarks(pts, mat ? Array.from(mat) : undefined);
+            const smoothed = smootherRef.current.smooth(raw, now);
+
+            const w = lp.stageW;
+            const h = lp.stageH;
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            const scaleCover = Math.max(w / vw, h / vh);
+            const drawW = vw * scaleCover;
+            const drawH = vh * scaleCover;
+            const ox = (w - drawW) * 0.5;
+            const oy = (h - drawH) * 0.5;
+            const mapFn = (nx: number, ny: number) => ({
+              x: w - (ox + nx * drawW),
+              y: oy + ny * drawH,
+            });
+
+            const p = computeMetric3DPlacement(
+              smoothed,
+              mapFn,
+              frameWidthMm,
+              lp.frameSize,
+              resolvedAspect
+            );
+            const scaledW = p.glassesWidth * fitScale;
+            const scaledH = scaledW * resolvedAspect;
+            let alignedCx = p.cx;
+            let alignedCy = p.cy + scaledH * eyeLineOffset;
+            let alignedRollDeg = p.rollDeg;
+
+            if (t.hwProfile.initialNasalPantoscopicEnabled) {
+              alignedCx = p.bridgePx.x;
+              alignedCy = p.bridgePx.y + BRIDGE_OFFSET_DOWN_MM * p.pxPerMm + scaledH * eyeLineOffset;
+            }
+            if (t.hwProfile.initialRollOneEuroEnabled && p.leftEar && p.rightEar) {
+              const earLen = Math.hypot(p.rightEar.x - p.leftEar.x, p.rightEar.y - p.leftEar.y);
+              if (earLen > p.eyeDistPx * 0.85) {
+                const earRollDeg =
+                  Math.atan2(p.rightEar.y - p.leftEar.y, p.rightEar.x - p.leftEar.x) * (180 / Math.PI);
+                let delta = earRollDeg - p.rollDeg;
+                if (delta > 180) delta -= 360;
+                if (delta < -180) delta += 360;
+                alignedRollDeg = p.rollDeg + delta * 0.38;
+              }
+            }
+
+            // Nose landmarks [6, 197, 195, 5, 4] for nose occlusion alignment
+            let nSumX = 0;
+            let nSumY = 0;
+            let nCnt = 0;
+            for (const idx of [6, 197, 195, 5, 4]) {
+              if (pts[idx]) {
+                const mp = mapFn(pts[idx].x, pts[idx].y);
+                nSumX += mp.x;
+                nSumY += mp.y;
+                nCnt++;
+              }
+            }
+            const noseOffsetPx =
+              nCnt > 0 ? { dx: nSumX / nCnt - alignedCx, dy: nSumY / nCnt - alignedCy } : undefined;
+            const earOffsetY =
+              p.leftEar && p.rightEar
+                ? { left: p.leftEar.y - alignedCy, right: p.rightEar.y - alignedCy }
+                : undefined;
+
+            applyPoseAndRender(
+              {
+                cx: alignedCx,
+                cy: alignedCy,
+                glassesWidth: scaledW,
+                cheekSpanPx: p.cheekSpanPx,
+                yawDeg: p.yawDeg,
+                pitchDeg: p.pitchDeg,
+                rollDeg: alignedRollDeg,
+                pxPerMm: p.pxPerMm,
+                noseOffsetPx,
+                earOffsetY,
+              },
+              true
+            );
+          } else {
+            lp.onLandmarksFrame?.(null);
+            t.anchorGroup.visible = false;
+            t.renderer.render(t.scene, t.camera);
+          }
+        } catch {
+          // Ignore transient MediaPipe frame errors
+        }
+      };
+
+      rafId = requestAnimationFrame(tick);
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+        smootherRef.current.reset();
+        emaRef.current.reset();
+      };
+    }, [videoRef, applyPoseAndRender, frameWidthMm, resolvedAspect, fitScale, eyeLineOffset]);
+
+    return <div ref={containerRef} className="absolute inset-0 w-full h-full pointer-events-none z-10" />;
+  }
+);
 
 export type TryOnMode = 'camera' | 'photo';
 
@@ -606,9 +1326,21 @@ export function FaceTryOnStage({
   const lastLightProbeMsRef = useRef<number>(0);
   const mainSvgRef = useRef<SVGSVGElement | null>(null);
   const ar3dRef = useRef<Eyewear3DARHandle | null>(null);
+  const uShapeRef = useRef<Eyewear3DARHandle | null>(null);
   const videoTryOnRef = useRef<VideoTryOnHandle | null>(null);
   const deviceCaps = useDeviceCapabilities();
   const [photoLighting, setPhotoLighting] = useState<FaceLightingEstimate | undefined>(undefined);
+  const [activeLensColor, setActiveLensColor] = useState<string>(lensColor);
+  const [clipOnActive, setClipOnActive] = useState(false);
+  const [uShapeFailed, setUShapeFailed] = useState(false);
+
+  useEffect(() => {
+    setActiveLensColor(lensColor);
+  }, [lensColor]);
+
+  useEffect(() => {
+    setClipOnActive(false);
+  }, [product.id]);
 
   const inlineDragRef = useRef<{ active: boolean; startX: number; baseYaw: number }>({
     active: false,
@@ -689,11 +1421,48 @@ export function FaceTryOnStage({
     }
     return matching;
   };
-  const sideImgOf = (p: Product): ProductImage | undefined =>
-    p.images?.find((im) => Math.abs(im.angleYaw) >= 60);
+  const sideImgOf = (p: Product): ProductImage | undefined => {
+    const directSide = (p.sideImagePath || '').trim();
+    if (directSide) {
+      return {
+        id: 'side-' + p.id,
+        productId: p.id,
+        angleYaw: 45,
+        label: 'الذراع الجانبي',
+        kind: 'gallery',
+        sortOrder: 1,
+        imageUrl: directSide,
+      };
+    }
+    const angled = p.images?.find((im) => Math.abs(im.angleYaw) >= 25 && Math.abs(im.angleYaw) <= 95);
+    if (angled) return angled;
+    const addSide = (p.additionalImages?.[0] || '').trim();
+    if (addSide) {
+      return {
+        id: 'side-add-' + p.id,
+        productId: p.id,
+        angleYaw: 45,
+        label: 'الذراع الجانبي',
+        kind: 'gallery',
+        sortOrder: 2,
+        imageUrl: addSide,
+      };
+    }
+    return undefined;
+  };
+  const lensMaskOf = (p: Product, frontImg?: ProductImage): string | undefined =>
+    frontImg?.lensMaskUrl ||
+    p.modelCalibration?.lensMaskUrl ||
+    p.images?.find((im) => im.lensMaskUrl)?.lensMaskUrl ||
+    undefined;
 
   const mainFrontImg = frontImgOf(product);
   const mainSideImg = sideImgOf(product);
+  const mainClipOnFrontUrl =
+    clipOnActive && product.frameType === 'clip_on' && product.clipOnImagePath
+      ? product.clipOnImagePath
+      : mainFrontImg?.imageUrl;
+  const mainLensMaskUrl = lensMaskOf(product, mainFrontImg);
 
   // Measure real aspect ratio of front glasses cutout PNG so dimensions never distort
   useEffect(() => {
@@ -1119,6 +1888,7 @@ export function FaceTryOnStage({
         const ox = (outW - rw) / 2;
         const oy = (outH - rh) / 2;
         const liveCanvas = videoTryOnRef.current?.renderNow() || null;
+        const uShapeCanvas = uShapeRef.current?.renderAndCapture() || null;
 
         ctx.save();
         ctx.translate(outW, 0);
@@ -1128,6 +1898,9 @@ export function FaceTryOnStage({
           ctx.drawImage(liveCanvas, outW - (ox + rw), oy, rw, rh);
         }
         ctx.restore();
+        if (uShapeCanvas && uShapeCanvas.width > 0 && uShapeCanvas.height > 0) {
+          ctx.drawImage(uShapeCanvas, 0, 0, outW, outH);
+        }
 
         drawStoreCornerWatermark(ctx, outW, outH, storeName);
 
@@ -1167,7 +1940,9 @@ export function FaceTryOnStage({
         return null;
       }
 
-      const capturedWebgl = mainIs3D ? ar3dRef.current?.renderAndCapture() : null;
+      const capturedWebgl = mainIs3D
+        ? ar3dRef.current?.renderAndCapture()
+        : uShapeRef.current?.renderAndCapture() || null;
       if (capturedWebgl && capturedWebgl.width > 0 && capturedWebgl.height > 0) {
         ctx.drawImage(capturedWebgl, 0, 0, outW, outH);
       } else {
@@ -1440,6 +2215,11 @@ export function FaceTryOnStage({
   const showSplit = Boolean(splitMode && compareProduct && compareProduct.id !== product.id);
   const cmpFrontImg = compareProduct ? frontImgOf(compareProduct) : undefined;
   const cmpSideImg = compareProduct ? sideImgOf(compareProduct) : undefined;
+  const cmpLensMaskUrl = compareProduct ? lensMaskOf(compareProduct, cmpFrontImg) : undefined;
+  const useUShapeMain = Boolean(TRYON_FLAGS.useNewTryOnEngine && !uShapeFailed && !mainIs3D);
+  const useUShapeCompare = Boolean(
+    compareProduct && TRYON_FLAGS.useNewTryOnEngine && !uShapeFailed && !isProduct3D(compareProduct)
+  );
 
   // Direct real-face try-on only: no static dummy model portrait is rendered outside LandingPage
   if (!fullscreen) {
@@ -1529,17 +2309,37 @@ export function FaceTryOnStage({
                     className="absolute inset-0 w-full h-full object-cover z-0"
                     style={{ transform: 'scaleX(-1)' }}
                   />
-                  <VideoTryOnCanvas
-                    ref={videoTryOnRef}
-                    videoRef={videoRef}
-                    product={product}
-                    frontImageUrl={mainFrontImg?.imageUrl}
-                    glbUrl={product.glbUrl || product.model3dUrl}
-                    frameSize={frameSize}
-                    active={camStatus === 'streaming'}
-                    onLandmarksFrame={handleLandmarksFrame}
-                    showDebugBadge={true}
-                  />
+                  {useUShapeMain ? (
+                    <UShapeEyewear3DStage
+                      ref={uShapeRef}
+                      videoRef={videoRef}
+                      product={product}
+                      frontImageUrl={mainClipOnFrontUrl}
+                      sideImageUrl={mainSideImg?.imageUrl}
+                      lensMaskUrl={mainLensMaskUrl}
+                      frameColor={frameColor}
+                      lensColor={activeLensColor}
+                      frameSize={frameSize}
+                      coatingId={coatingId}
+                      stageW={activeStageW}
+                      stageH={activeStageH}
+                      active={camStatus === 'streaming'}
+                      onLandmarksFrame={handleLandmarksFrame}
+                      onWebGLFailed={() => setUShapeFailed(true)}
+                    />
+                  ) : (
+                    <VideoTryOnCanvas
+                      ref={videoTryOnRef}
+                      videoRef={videoRef}
+                      product={product}
+                      frontImageUrl={mainClipOnFrontUrl}
+                      glbUrl={product.glbUrl || product.model3dUrl}
+                      frameSize={frameSize}
+                      active={camStatus === 'streaming'}
+                      onLandmarksFrame={handleLandmarksFrame}
+                      showDebugBadge={true}
+                    />
+                  )}
                 </div>
                 <div className="absolute top-16 inset-x-2 z-20 flex justify-center pointer-events-none">
                   <span className="px-2.5 py-0.5 rounded-full bg-black/65 border border-white/15 text-xs font-bold text-white truncate">
@@ -1557,15 +2357,33 @@ export function FaceTryOnStage({
                     className="absolute inset-0 w-full h-full object-cover z-0"
                     style={{ transform: 'scaleX(-1)' }}
                   />
-                  <VideoTryOnCanvas
-                    videoRef={compareVideoRef}
-                    product={compareProduct}
-                    frontImageUrl={cmpFrontImg?.imageUrl}
-                    glbUrl={compareProduct.glbUrl || compareProduct.model3dUrl}
-                    frameSize={frameSize}
-                    active={camStatus === 'streaming'}
-                    showDebugBadge={false}
-                  />
+                  {useUShapeCompare ? (
+                    <UShapeEyewear3DStage
+                      videoRef={compareVideoRef}
+                      product={compareProduct}
+                      frontImageUrl={cmpFrontImg?.imageUrl}
+                      sideImageUrl={cmpSideImg?.imageUrl}
+                      lensMaskUrl={cmpLensMaskUrl}
+                      frameColor={compareProduct.frame}
+                      lensColor={compareProduct.lens}
+                      frameSize={frameSize}
+                      coatingId={coatingId}
+                      stageW={activeStageW}
+                      stageH={activeStageH}
+                      active={camStatus === 'streaming'}
+                      onWebGLFailed={() => setUShapeFailed(true)}
+                    />
+                  ) : (
+                    <VideoTryOnCanvas
+                      videoRef={compareVideoRef}
+                      product={compareProduct}
+                      frontImageUrl={cmpFrontImg?.imageUrl}
+                      glbUrl={compareProduct.glbUrl || compareProduct.model3dUrl}
+                      frameSize={frameSize}
+                      active={camStatus === 'streaming'}
+                      showDebugBadge={false}
+                    />
+                  )}
                 </div>
                 <div className="absolute top-16 inset-x-2 z-20 flex justify-center pointer-events-none">
                   <span className="px-2.5 py-0.5 rounded-full bg-black/65 border border-white/15 text-xs font-bold text-white truncate">
@@ -1584,31 +2402,51 @@ export function FaceTryOnStage({
                 className="absolute inset-0 w-full h-full object-cover z-0"
                 style={{ transform: 'scaleX(-1)' }}
               />
-              <VideoTryOnCanvas
-                ref={videoTryOnRef}
-                videoRef={videoRef}
-                product={product}
-                frontImageUrl={mainFrontImg?.imageUrl}
-                glbUrl={product.glbUrl || product.model3dUrl}
-                frameSize={frameSize}
-                active={camStatus === 'streaming'}
-                onLandmarksFrame={handleLandmarksFrame}
-                showDebugBadge={true}
-                carouselProducts={carouselItems}
-                onSelectProduct={onSelectProduct}
-                onCaptureShot={captureTryOnScreenshot}
-                onQuickShare={handleQuickShareFromCamera}
-                onOrderProduct={
-                  onOrderProduct
-                    ? (pid) => {
-                        onOrderProduct(pid);
-                        closeFullscreen();
-                      }
-                    : undefined
-                }
-                shotBusy={shotBusy}
-                showControlsOverlay={true}
-              />
+              {useUShapeMain ? (
+                <UShapeEyewear3DStage
+                  ref={uShapeRef}
+                  videoRef={videoRef}
+                  product={product}
+                  frontImageUrl={mainClipOnFrontUrl}
+                  sideImageUrl={mainSideImg?.imageUrl}
+                  lensMaskUrl={mainLensMaskUrl}
+                  frameColor={frameColor}
+                  lensColor={activeLensColor}
+                  frameSize={frameSize}
+                  coatingId={coatingId}
+                  stageW={stageSize.w}
+                  stageH={stageSize.h}
+                  active={camStatus === 'streaming'}
+                  onLandmarksFrame={handleLandmarksFrame}
+                  onWebGLFailed={() => setUShapeFailed(true)}
+                />
+              ) : (
+                <VideoTryOnCanvas
+                  ref={videoTryOnRef}
+                  videoRef={videoRef}
+                  product={product}
+                  frontImageUrl={mainClipOnFrontUrl}
+                  glbUrl={product.glbUrl || product.model3dUrl}
+                  frameSize={frameSize}
+                  active={camStatus === 'streaming'}
+                  onLandmarksFrame={handleLandmarksFrame}
+                  showDebugBadge={true}
+                  carouselProducts={carouselItems}
+                  onSelectProduct={onSelectProduct}
+                  onCaptureShot={captureTryOnScreenshot}
+                  onQuickShare={handleQuickShareFromCamera}
+                  onOrderProduct={
+                    onOrderProduct
+                      ? (pid) => {
+                          onOrderProduct(pid);
+                          closeFullscreen();
+                        }
+                      : undefined
+                  }
+                  shotBusy={shotBusy}
+                  showControlsOverlay={true}
+                />
+              )}
             </div>
           )}
 
@@ -1674,7 +2512,7 @@ export function FaceTryOnStage({
                   <Eyewear3DARStage
                     ref={ar3dRef}
                     product={product}
-                    frontImageUrl={mainFrontImg?.imageUrl}
+                    frontImageUrl={mainClipOnFrontUrl}
                     placement={{
                       ...photoBasePlacement,
                       cx: photoBasePlacement.cx + manualTransform.dx,
@@ -1684,13 +2522,37 @@ export function FaceTryOnStage({
                       rollDeg: photoBasePlacement.rollDeg + manualTransform.rotDeg,
                     }}
                     frameColor={frameColor}
-                    lensColor={lensColor}
+                    lensColor={activeLensColor}
                     coatingId={coatingId}
                     stageW={activeStageW}
                     stageH={activeStageH}
                     lightingBiasX={photoLighting?.directionalBiasX || 0}
                     enableHeadOccluder={true}
                     useEmaStabilizer={false}
+                  />
+                ) : useUShapeMain ? (
+                  <UShapeEyewear3DStage
+                    ref={uShapeRef}
+                    product={product}
+                    frontImageUrl={mainClipOnFrontUrl}
+                    sideImageUrl={mainSideImg?.imageUrl}
+                    lensMaskUrl={mainLensMaskUrl}
+                    frameColor={frameColor}
+                    lensColor={activeLensColor}
+                    frameSize={frameSize}
+                    coatingId={coatingId}
+                    stageW={activeStageW}
+                    stageH={activeStageH}
+                    placement={{
+                      ...photoBasePlacement,
+                      cx: photoBasePlacement.cx + manualTransform.dx,
+                      cy: photoBasePlacement.cy + manualTransform.dy,
+                      glassesWidth: photoBasePlacement.glassesWidth * manualTransform.scale,
+                      glassesHeight: photoBasePlacement.glassesHeight * manualTransform.scale,
+                      rollDeg: photoBasePlacement.rollDeg + manualTransform.rotDeg,
+                    }}
+                    lightingBiasX={photoLighting?.directionalBiasX || 0}
+                    onWebGLFailed={() => setUShapeFailed(true)}
                   />
                 ) : (
                   <Glasses25DOverlay
@@ -1699,7 +2561,7 @@ export function FaceTryOnStage({
                     sideImage={mainSideImg}
                     placement={photoBasePlacement}
                     frameColor={frameColor}
-                    lensColor={lensColor}
+                    lensColor={activeLensColor}
                     coatingId={coatingId}
                     stageW={activeStageW}
                     stageH={activeStageH}
@@ -1744,6 +2606,35 @@ export function FaceTryOnStage({
                     enableHeadOccluder={true}
                     useEmaStabilizer={false}
                   />
+                ) : useUShapeCompare ? (
+                  <UShapeEyewear3DStage
+                    product={compareProduct}
+                    frontImageUrl={cmpFrontImg?.imageUrl}
+                    sideImageUrl={cmpSideImg?.imageUrl}
+                    lensMaskUrl={cmpLensMaskUrl}
+                    frameColor={compareProduct.frame}
+                    lensColor={compareProduct.lens}
+                    frameSize={frameSize}
+                    coatingId={coatingId}
+                    stageW={activeStageW}
+                    stageH={activeStageH}
+                    placement={{
+                      ...photoBasePlacement,
+                      cx: photoBasePlacement.cx + manualTransform.dx,
+                      cy: photoBasePlacement.cy + manualTransform.dy,
+                      glassesWidth:
+                        photoBasePlacement.glassesWidth *
+                        manualTransform.scale *
+                        (resolveProductOpticalDimensions(compareProduct).totalFrameWidthMm / activeFrameWidthMm),
+                      glassesHeight:
+                        photoBasePlacement.glassesHeight *
+                        manualTransform.scale *
+                        (resolveProductOpticalDimensions(compareProduct).totalFrameWidthMm / activeFrameWidthMm),
+                      rollDeg: photoBasePlacement.rollDeg + manualTransform.rotDeg,
+                    }}
+                    lightingBiasX={photoLighting?.directionalBiasX || 0}
+                    onWebGLFailed={() => setUShapeFailed(true)}
+                  />
                 ) : (
                   <Glasses25DOverlay
                     product={compareProduct}
@@ -1774,7 +2665,7 @@ export function FaceTryOnStage({
                 <Eyewear3DARStage
                   ref={ar3dRef}
                   product={product}
-                  frontImageUrl={mainFrontImg?.imageUrl}
+                  frontImageUrl={mainClipOnFrontUrl}
                   placement={{
                     ...photoBasePlacement,
                     cx: photoBasePlacement.cx + manualTransform.dx,
@@ -1784,13 +2675,37 @@ export function FaceTryOnStage({
                     rollDeg: photoBasePlacement.rollDeg + manualTransform.rotDeg,
                   }}
                   frameColor={frameColor}
-                  lensColor={lensColor}
+                  lensColor={activeLensColor}
                   coatingId={coatingId}
                   stageW={activeStageW}
                   stageH={activeStageH}
                   lightingBiasX={photoLighting?.directionalBiasX || 0}
                   enableHeadOccluder={true}
                   useEmaStabilizer={false}
+                />
+              ) : useUShapeMain ? (
+                <UShapeEyewear3DStage
+                  ref={uShapeRef}
+                  product={product}
+                  frontImageUrl={mainClipOnFrontUrl}
+                  sideImageUrl={mainSideImg?.imageUrl}
+                  lensMaskUrl={mainLensMaskUrl}
+                  frameColor={frameColor}
+                  lensColor={activeLensColor}
+                  frameSize={frameSize}
+                  coatingId={coatingId}
+                  stageW={activeStageW}
+                  stageH={activeStageH}
+                  placement={{
+                    ...photoBasePlacement,
+                    cx: photoBasePlacement.cx + manualTransform.dx,
+                    cy: photoBasePlacement.cy + manualTransform.dy,
+                    glassesWidth: photoBasePlacement.glassesWidth * manualTransform.scale,
+                    glassesHeight: photoBasePlacement.glassesHeight * manualTransform.scale,
+                    rollDeg: photoBasePlacement.rollDeg + manualTransform.rotDeg,
+                  }}
+                  lightingBiasX={photoLighting?.directionalBiasX || 0}
+                  onWebGLFailed={() => setUShapeFailed(true)}
                 />
               ) : (
                 <Glasses25DOverlay
@@ -1799,7 +2714,7 @@ export function FaceTryOnStage({
                   sideImage={mainSideImg}
                   placement={photoBasePlacement}
                   frameColor={frameColor}
-                  lensColor={lensColor}
+                  lensColor={activeLensColor}
                   coatingId={coatingId}
                   stageW={activeStageW}
                   stageH={activeStageH}
@@ -1861,9 +2776,52 @@ export function FaceTryOnStage({
         </div>
       </div>
 
-      {/* Bottom Dock for Photo / Split Comparison Mode (Single Live Camera renders transparent Edge-to-Edge overlay inside VideoTryOnCanvas) */}
-      {(mode !== 'camera' || showSplit) && (
+      {/* Bottom Dock for Photo / Split Comparison / U-Shape 3D Camera Mode */}
+      {(mode !== 'camera' || showSplit || useUShapeMain) && (
         <div className="shrink-0 w-full z-30 pt-2.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] px-3 bg-gradient-to-t from-black via-black/95 to-black/80 border-t border-white/10 flex flex-col items-center gap-2.5">
+          {/* Instant PBR Glass Lens Tint Bar (modifies lens layer only, never frame texture) */}
+          {TRYON_FLAGS.instantLensColors && (camStatus === 'streaming' || (mode === 'photo' && photoSrc)) && (
+            <div className="flex items-center gap-1.5 overflow-x-auto noscroll max-w-full px-1">
+              <span className="text-[0.68rem] font-bold text-white/70 whitespace-nowrap ml-1">لون العدسة:</span>
+              {LENS_COLOR_SWATCHES.map((sw) => {
+                const isSelected = activeLensColor.toLowerCase() === sw.color.toLowerCase();
+                return (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    onClick={() => setActiveLensColor(sw.color)}
+                    className={
+                      'shrink-0 h-7 px-2 rounded-full border text-[0.68rem] font-bold flex items-center gap-1.5 transition cursor-pointer ' +
+                      (isSelected
+                        ? 'bg-white text-slate-900 border-white shadow-md scale-[1.03]'
+                        : 'bg-white/10 text-white border-white/20 hover:bg-white/20')
+                    }
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                      style={{ background: sw.bg }}
+                    />
+                    <span>{sw.label}</span>
+                  </button>
+                );
+              })}
+              {product.frameType === 'clip_on' && product.clipOnImagePath && (
+                <button
+                  type="button"
+                  onClick={() => setClipOnActive((v) => !v)}
+                  className={
+                    'shrink-0 h-7 px-2.5 rounded-full border text-[0.68rem] font-bold transition cursor-pointer ' +
+                    (clipOnActive
+                      ? 'bg-amber-500 text-slate-950 border-amber-300'
+                      : 'bg-white/10 text-white border-white/20 hover:bg-white/20')
+                  }
+                >
+                  غيار الشمس
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Circular Screenshot Shutter Button + Share with Friends + Direct Order CTA */}
           {(camStatus === 'streaming' || (mode === 'photo' && photoSrc)) && (
             <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
